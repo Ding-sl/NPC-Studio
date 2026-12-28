@@ -4,7 +4,7 @@ mod ui;
 use npcstudio::{esp::Key, face::*, home, save::{self, By, Store}, scene::{self, Head}, setup::{self, Game}, spot::{Kind, Spot, Standing}};
 use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::{mpsc, Arc, Condvar, Mutex}};
 
-pub struct Core { pub game: Game, pub cache: Cache, pub people: Vec<Person>, pub parts: Vec<HeadPart>, pub store: Store, /// where edits go when the program was not started from MO2
+pub struct Core { pub game: Game, pub cache: Cache, pub people: Vec<Person>, pub parts: Vec<HeadPart>, pub store: Store, /// where edits go, unless the command line said it
     pub spot: Option<Spot>, /// looks already in our mod, and looks waiting to be saved
     /// mods with a face for each person, and the towns and hold they belong to (true: a hold)
     pub faces: HashMap<Key, Vec<String>>, pub places: HashMap<Key, Vec<(String, bool)>>, pub saved: Mutex<HashMap<Key, Npc>>, pub pending: Mutex<HashMap<Key, Npc>> }
@@ -72,6 +72,8 @@ pub fn outside(c: &Core) -> Outside {
     if s.kind == Kind::Folder { let f = |d: &std::path::Path| std::fs::read(d.join(&c.store.plugin)).ok(); o.there = f(&c.store.dir).is_some_and(|b| f(&s.game.join("Data")) == Some(b)); }
     o.standing = standing(c); if let Some(s) = &o.standing { o.plugin_on = s.plugin_on; } o
 }
+/// What our mod is called in the mod manager.
+pub fn our_mod(c: &Core) -> String { c.store.dir.file_name().filter(|_| c.store.by != By::Other).map_or(save::MOD.into(), |n| npcstudio::vortex::plain_name(&n.to_string_lossy())) }
 /// How our mod stands in Vortex. `--standing waiting|off|beaten|plugin|lost|good` pretends, also several with commas, or read each time from a file that is named there.
 fn standing(c: &Core) -> Option<Standing> {
     let Some(w) = arg("--standing") else { let s = c.spot.as_ref().filter(|_| c.store.vortex.is_some())?; let p: Vec<(String, String)> = c.saved.lock().unwrap().keys().map(|k| facegen_paths(&c.game.db, *k)).collect(); return Some(npcstudio::standing::standing(&c.store, &s.game.join("Data"), &s.lists.dir, &p)); }; let w = std::fs::read_to_string(&w).unwrap_or(w); let has = |n: &str| w.trim().split(',').any(|x| x == n);
@@ -138,17 +140,27 @@ fn mo2_inis() -> Vec<PathBuf> { vec![] }
 /// Is an MO2 running that could have started this program?
 pub fn mo2_running() -> bool { !mo2_inis().is_empty() || flag("--mo2-runs") }
 const NO_GAME: &str = "Skyrim Special Edition was not found. Run its launcher once so Windows knows where it is, then try again. If that does not help, put the NPC Studio folder into the folder with SkyrimSE.exe.";
-/// Does this start have to ask where edits go? Not from MO2, and not when the command line says it.
-pub fn greets() -> bool { !inside_mo2() && ["--output", "--data", "--instance"].iter().all(|a| arg(a).is_none()) }
+/// Does this start have to ask where edits go? Not when the command line says it.
+pub fn greets() -> bool { ["--output", "--data"].iter().all(|a| arg(a).is_none()) }
 /// The game when nobody has to be asked: what the command line says, what the user picked, the folder this program lies or was started in, the copy that Vortex manages when Vortex started us, and only then what Windows knows.
 fn own_game(pc: &home::Pc) -> Option<(PathBuf, &'static str)> {
     if let Some(p) = arg("--game") { return Some((p.into(), "command line")); } let found = |p: Option<PathBuf>, why| p.map(|p| (p, why));
     found(npcstudio::settings::Settings::read(&pc.local).game().filter(|g| home::is_game(g)), "picked by the user").or_else(|| found(std::env::current_exe().ok().and_then(|p| home::around(&p)), "around this program")).or_else(|| found(std::env::current_dir().ok().and_then(|p| home::around(&p)), "started in"))
         .or_else(|| found(give::vortex_game().filter(|_| give::from_vortex()), "from Vortex")).or_else(|| found(game_folder(), "from Windows"))
 }
-/// The game and the place to save, when no MO2 says it. Without a game the page asks for it.
+/// The place to save when MO2 started us, or when its profile is named on the command line. None: no MO2.
+fn mo2_spot(pc: &home::Pc) -> Option<Result<Spot, String>> {
+    let good = |g: Option<PathBuf>| match g { None => Err(NO_GAME.to_string()), Some(g) => home::wrong_game(&g).map_or(Ok(g), Err) };
+    if let (Some(i), Some(p)) = (arg("--instance"), arg("--profile")) { let i = PathBuf::from(i); let prof = i.join("profiles").join(p); let m = home::Mo2 { ini: i.join("ModOrganizer.ini"), mods: i.join("mods"), over: i.join("overwrite"), game: None, prof: prof.clone() }; return Some(good(game_folder()).map(|g| Spot::in_mo2(&g, &home::Lists { ini: prof.join("skyrim.ini"), dir: prof }, pc, &m, true))); }
+    if !inside_mo2() { return None; } let inis = mo2_inis(); let mo2 = home::inside(&inis, pc); log(&format!("settings {inis:?}, mo2 {mo2:?}"));
+    // without its mods folder everything would be written through MO2, into whichever mod has a file of that name
+    let Some((m, lists)) = mo2.filter(|m| m.0.mods.is_dir()) else { return Some(Err("NPC Studio was started from MO2 but could not find MO2's settings or mods folder, so it does not know where to save. Please report this and send NPC Studio log.txt. Until then, make an empty mod in MO2, open the settings of the NPC Studio entry in its list of programs, and write --output \"the folder of that mod\" under Arguments.".into())) };
+    // many lists come with their own copy of the game, and MO2 shows its mods only there
+    Some(good(m.game.clone().filter(|_| arg("--game").is_none()).or_else(game_folder)).map(|g| Spot::in_mo2(&g, &lists, pc, &m, false)))
+}
+/// The game and the place to save. Without a game the page asks for it.
 fn find_spot() -> Result<Spot, String> {
-    let pc = pc(); let (g, why) = own_game(&pc).unwrap_or_default(); if let Some(e) = home::wrong_game(&g) { return Err(e); } let mut s = spot_for(&g, &pc); if let Some(w) = arg("--spot") { s.pretend(&w); } log(&format!("folders {pc:?}, game {why}. {}", told(&s))); Ok(s)
+    let pc = pc(); if let Some(r) = mo2_spot(&pc) { let s = r?; log(&format!("folders {pc:?}. {}", told(&s))); return Ok(s); } let (g, why) = own_game(&pc).unwrap_or_default(); if let Some(e) = home::wrong_game(&g) { return Err(e); } let mut s = spot_for(&g, &pc); if let Some(w) = arg("--spot") { s.pretend(&w); } log(&format!("folders {pc:?}, game {why}. {}", told(&s))); Ok(s)
 }
 fn spot_for(g: &std::path::Path, pc: &home::Pc) -> Spot { Spot::find_for(g, &home::plain(g, pc), pc, give::from_vortex()) }
 /// One line for the log.
@@ -165,15 +177,9 @@ fn open_game(spot: Option<&Spot>) -> Result<(Game, Store), String> {
     let out = arg("--output").map(|o| Store { dir: o.into(), plugin: save::PLUGIN.into(), own_folder: true, ..Default::default() });
     if let Some(d) = arg("--data") { let d = PathBuf::from(d); let l = d.join("order.txt"); let t = d.join(".lists"); let _ = std::fs::create_dir_all(&t); let st = out.unwrap_or_default();
         let o = std::fs::read_to_string(&l).map_err(|e| e.to_string())?; std::fs::write(t.join("loadorder.txt"), &o).ok(); std::fs::write(t.join("plugins.txt"), o.lines().map(|l| format!("*{l}\n")).collect::<String>()).ok(); return Ok((setup::open(&d, &t, None, vec![d.clone()], &st), st)); }
-    let good = |g: PathBuf| match home::wrong_game(&g) { Some(e) => Err(e), None => Ok(g) };
-    if let (Some(i), Some(p)) = (arg("--instance"), arg("--profile")) { let g = game_folder().ok_or(NO_GAME)?; let i = PathBuf::from(i); let mut st = out.unwrap_or_else(|| setup::output(&i.join("mods"))); st.below = setup::face_mods(&i.join("profiles").join(&p), &i.join("mods"), &i.join("overwrite"), &st.dir); return Ok((setup::open_mo2(&g, &i, &p, &st), st)); }
-    let pc = pc(); let inis = if inside_mo2() { mo2_inis() } else { vec![] }; let mo2 = home::inside(&inis, &pc); log(&format!("folders {pc:?}, settings {inis:?}, mo2 {mo2:?}"));
-    // many lists come with their own copy of the game, and MO2 shows its mods only there
-    let g = good(mo2.as_ref().and_then(|m| m.0.game.clone()).filter(|_| arg("--game").is_none()).or_else(game_folder).ok_or(NO_GAME)?)?; let lists = match &mo2 { Some(m) => m.1.clone(), None => home::plain(&g, &pc) };
-    let mods = mo2.as_ref().map(|m| &m.0).filter(|m| m.mods.is_dir());
-    // without its mods folder everything would be written through MO2, into whichever mod has a file of that name
-    if inside_mo2() && mods.is_none() && out.is_none() { return Err("NPC Studio was started from MO2 but could not find MO2's settings or mods folder, so it does not know where to save. Please report this and send NPC Studio log.txt. Until then, make an empty mod in MO2, open the settings of the NPC Studio entry in its list of programs, and write --output \"the folder of that mod\" under Arguments.".into()); } let mut st = out.or_else(|| mods.map(|m| setup::output(&m.mods))).unwrap_or_else(|| Store { dir: g.join("Data"), plugin: save::PLUGIN.into(), own_folder: false, ..Default::default() }); if let Some(m) = mods { st.below = setup::face_mods(&m.prof, &m.mods, &m.over, &st.dir); }
-    log(&format!("game {}, lists {lists:?}, saving to {}, {} mods with faces below", g.display(), st.dir.display(), st.below.len()));
+    // only --output is left: everything else has asked on the start page
+    let mut st = out.unwrap_or_default(); if let Some(Ok(s)) = mo2_spot(&pc()) { st.below = s.below(&st.dir); log(&format!("saving to {}, {} mods with faces below", st.dir.display(), st.below.len())); return Ok((s.open(&st), st)); }
+    let g = game_folder().ok_or(NO_GAME)?; if let Some(e) = home::wrong_game(&g) { return Err(e); } let lists = home::plain(&g, &pc()); log(&format!("game {}, lists {lists:?}, saving to {}", g.display(), st.dir.display()));
     Ok((setup::open(&g, &lists.dir, Some(&lists.ini), vec![g.join("Data")], &st), st))
 }
 /// Where the log goes: beside the program, or into the user's own folder when Windows protects that place.

@@ -1,6 +1,6 @@
 //! Saving from the window, the bar along the top, and the finish screen.
 use super::*;
-use npcstudio::save::{Report, MOD, PLUGIN};
+use npcstudio::save::{Report, PLUGIN};
 
 #[derive(Default)]
 pub struct Finish { checks: Option<Box<Checks>>, pub failed: Option<String>, checking: usize, /// people the last save left out
@@ -19,16 +19,16 @@ pub(super) fn check_row(ui: &mut Ui, ok: bool, t: &str) {
 fn names(v: &[(String, usize)]) -> String { let n: Vec<&str> = v.iter().map(|x| x.0.as_str()).collect(); match n.len() { 0 => String::new(), 1..=3 => match n.split_last() { Some((l, r)) if !r.is_empty() => format!("{} and {l}", r.join(", ")), _ => n[0].into() }, m => format!("{} and {} more", n[..2].join(", "), m - 2) } }
 /// How to make Vortex put things into the game, in the words of the newer and the older versions.
 pub(super) const DEPLOY: &str = "Open Mods, press the ... button and choose Manual apply (Deploy). In an older Vortex, press Deploy Mods.";
-pub(super) fn rule(v: &[(String, usize)]) -> String { format!("Open Mods and find {MOD}. Click the lightning bolt in its Dependencies column, choose \"after\" for {}, and press Save.", names(v)) }
+pub(super) fn rule(c: &Core, v: &[(String, usize)]) -> String { format!("Open Mods and find {}. Click the lightning bolt in its Dependencies column, choose \"after\" for {}, and press Save.", our_mod(c), names(v)) }
 /// What was checked, and what is left to do in the mod manager.
 fn verdict(c: &Core, k: &Checks) -> (Vec<(bool, String)>, Vec<String>) {
-    let (mut v, mut todo) = (vec![], vec![]); let on = k.now.plugin_on; let way = start::way(c); let vortex = k.now.standing.as_ref().filter(|_| way == By::Vortex);
+    let (mut v, mut todo) = (vec![], vec![]); let on = k.now.plugin_on; let name = our_mod(c); let way = start::way(c); let vortex = k.now.standing.as_ref().filter(|_| way == By::Vortex);
     v.push(match &k.broken { None => (true, "The saved files were read back and are fine".into()), Some(e) => (false, format!("The saved files have a problem: {}", e.trim_end_matches('.'))) });
     let mo2 = way == By::Mo2; let own = mo2 && c.store.own_folder; let bottom = if mo2 { format!("On the right, drag {PLUGIN} to the bottom of the list.") } else { let t = start::to_the_end(c, k.hidden.as_ref().map(|h| h.0.as_str())); match t.strip_prefix("In Vortex, o").filter(|_| vortex.is_some()) { Some(t) => format!("O{t}."), None => format!("{t}.") } };
     if let Some(s) = vortex {
         if s.lost > 0 { v.push((false, format!("The faces of {} are gone from your mod. Press Save to make them again", people(s.lost)))); }
-        if s.off { v.push((false, "Your mod is not in the game yet".into())); todo.push(format!("Open Mods. If {MOD} is disabled, enable it.")); } else if s.waiting > 0 { v.push((false, if s.waiting == 1 { "1 of your faces is not in the game yet".into() } else { format!("{} are not in the game yet", faces(s.waiting)) })); } else { v.push((true, "Your mod is in the game".into())); }
-        for (m, n) in s.beaten.iter().take(5) { v.push((false, format!("{m} hides {}", faces(*n)))); } if !s.beaten.is_empty() { todo.push(rule(&s.beaten)); }
+        if s.off { v.push((false, "Your mod is not in the game yet".into())); todo.push(format!("Open Mods and enable {name}. If it is not in the list, restart Vortex and press Apply Changes.")); } else if s.waiting > 0 { v.push((false, if s.waiting == 1 { "1 of your faces is not in the game yet".into() } else { format!("{} are not in the game yet", faces(s.waiting)) })); } else { v.push((true, "Your mod is in the game".into())); }
+        for (m, n) in s.beaten.iter().take(5) { v.push((false, format!("{m} hides {}", faces(*n)))); } if !s.beaten.is_empty() { todo.push(rule(c, &s.beaten)); }
         if s.off || s.waiting > 0 || !s.beaten.is_empty() { todo.push(if todo.is_empty() { DEPLOY.into() } else { DEPLOY.replacen("Open Mods, press", "On the same page, press", 1) }); }
         v.push((on, format!("{PLUGIN} is {}", if on { "switched on" } else { "not switched on yet" }))); if !on { todo.push(format!("Open Plugins and enable {PLUGIN}.")); }
     } else if by_hand(c) {
@@ -36,14 +36,14 @@ fn verdict(c: &Core, k: &Checks) -> (Vec<(bool, String)>, Vec<String>) {
         v.push((on, format!("{PLUGIN} is {}", if on { "switched on" } else { "not switched on yet" }))); if !on { todo.push(format!("Switch on {PLUGIN} in {}.", start::manager(c))); }
     }
     else if on { v.push((true, "The mod and its plugin are switched on".into())); } else if k.mod_on && own { v.push((false, format!("{PLUGIN} is not switched on yet"))); todo.push(format!("On the right, tick {PLUGIN} and keep it at the bottom of the list.")); }
-    else if own { v.push((false, "The mod is not switched on yet".into())); todo.push(format!("On the left, tick {MOD}. If it is not there, press F5.")); todo.push(format!("On the right, tick {PLUGIN} and keep it at the bottom of the list.")); }
+    else if own { v.push((false, "The mod is not switched on yet".into())); todo.push(format!("On the left, tick {name}. If it is not there, press F5.")); todo.push(format!("On the right, tick {PLUGIN} and keep it at the bottom of the list.")); }
     else if inside_mo2() { v.push((false, "The mod is not switched on yet".into())); todo.push("On the left, right-click Overwrite and choose Create Mod.".into()); todo.push(format!("Tick the new mod on the left and {PLUGIN} on the right.")); }
     else { v.push((false, "The plugin is not switched on yet".into())); todo.push(format!("Switch on {PLUGIN} in {}.", start::manager(c))); }
     if !k.missing.is_empty() { let m = k.missing.join(" and "); v.push((false, format!("{PLUGIN} needs {m}, which is switched off. The game will not start without it"))); todo.push(if vortex.is_some() { format!("Open Plugins and enable {m} again.") } else { format!("Switch {m} on again.") }); }
     if on {
         if !k.late.is_empty() { v.push((false, format!("{PLUGIN} loads before {}, which it needs. The game will crash like this", k.late.join(" and ")))); } else if k.missing.is_empty() && k.broken.is_none() { v.push((true, format!("{PLUGIN} loads after everything it needs"))); }
         if let Some((p, n)) = &k.hidden { v.push((false, format!("{p} loads later and hides {}", faces(*n)))); } if !k.late.is_empty() || k.hidden.is_some() { todo.push(bottom); }
-        if k.covered > 0 && vortex.is_none() && !by_hand(c) { v.push((false, format!("Another mod's files hide {}", faces(k.covered)))); todo.push(if mo2 { format!("On the left, drag {MOD} to the bottom of the list.") } else { "Look for a mod that brings faces for the same people, and switch it off.".into() }); }
+        if k.covered > 0 && vortex.is_none() && !by_hand(c) { v.push((false, format!("Another mod's files hide {}", faces(k.covered)))); todo.push(if mo2 { format!("On the left, drag {name} to the bottom of the list.") } else { "Look for a mod that brings faces for the same people, and switch it off.".into() }); }
     }
     (v, todo)
 }
@@ -57,7 +57,7 @@ impl App {
         // anything changed while this save was running is still waiting
         let sent = std::mem::take(&mut self.sent); c.pending.lock().unwrap().retain(|k, n| r.refused.iter().any(|x| x.0 == *k) || sent.get(k).is_none_or(|s| !same_look(s, n))); let none = !r.refused.is_empty() && sent.len() == r.refused.len(); for k in sent.into_keys().filter(|k| !r.refused.iter().any(|x| x.0 == *k)) { if r.looks.contains_key(&k) { self.session.insert(k); } else { self.session.remove(&k); } }
         *c.saved.lock().unwrap() = r.looks; self.dirty = true; self.faces_saved(); let on = !c.game.ours_off && c.game.db.plugin_index(&c.store.plugin).is_some();
-        let on = on && c.spot.as_ref().is_none_or(|s| s.kind == npcstudio::spot::Kind::Data); let bad = r.warnings; self.needs = Some(r.needs.clone()); self.recheck(Some(&r.needs)); self.looked = None; self.look_outside();
+        let on = on && c.spot.as_ref().is_none_or(|s| s.by == By::Mo2 || s.kind == npcstudio::spot::Kind::Data); let bad = r.warnings; self.needs = Some(r.needs.clone()); self.recheck(Some(&r.needs)); self.looked = None; self.look_outside();
         if !r.refused.is_empty() { for x in &r.refused { log(&format!("not saved: {}", x.1)); } let left = self.refusal(&r.refused); if let Some(f) = &mut self.finish { f.failed = Some(left); f.refused = r.refused.iter().map(|x| x.0).collect(); } else { self.message = Some((false, format!("{} {left} What you changed there is still here.", if none { "Not saved." } else { "Saved, but not everyone." }))); } self.close_after = false; return; }
         self.message = Some(if !bad.is_empty() { (false, format!("Saved, but: {}", bad.join(" "))) } else if r.people == 0 { (true, "Saved. Nobody is edited any more.".into()) } else { (true, format!("Saved. {} in your mod.{}", people(r.people), if on { "" } else { " Press Finish to see what is left to do." })) });
         if self.finish.is_some() { if c.pending.lock().unwrap().is_empty() { self.check(); } else { let x = self.ctx.clone(); self.save_all(&x); } }

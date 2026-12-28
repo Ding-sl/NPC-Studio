@@ -90,9 +90,8 @@ pub fn open_mo2(game: &Path, instance: &Path, profile: &str, store: &crate::save
 
 /// The mods folder of an MO2 instance, from its ModOrganizer.ini.
 pub fn mo2_mods(ini: &Path) -> Option<PathBuf> { crate::home::Mo2::read(ini).map(|m| m.mods) }
-/// The mod folder to save into: wherever our plugin already lives, else a new folder.
-pub fn output(mods: &Path) -> crate::save::Store {
-    let has = |d: &Path| d.join(crate::save::PLUGIN).is_file(); let usual = mods.join(crate::save::MOD);
-    let dir = if has(&usual) { usual } else { std::fs::read_dir(mods).ok().and_then(|r| r.flatten().map(|e| e.path()).find(|p| has(p))).unwrap_or(usual) };
-    crate::save::Store { dir, plugin: crate::save::PLUGIN.into(), own_folder: true, ..Default::default() }
+/// Mods of an MO2 profile with our plugin: the switched-on one that wins, and the one to go on with (that one, or else one that is switched off).
+pub fn ours(prof: &Path, mods: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
+    let has = |d: &PathBuf| d.join(crate::save::PLUGIN).is_file(); let on = lines(&prof.join("modlist.txt")).iter().filter_map(|l| l.strip_prefix('+')).map(|m| mods.join(m)).find(has); let usual = mods.join(crate::save::MOD);
+    let any = on.clone().or_else(|| Some(usual).filter(has)).or_else(|| std::fs::read_dir(mods).ok()?.flatten().map(|e| e.path()).find(has)); (on, any)
 }

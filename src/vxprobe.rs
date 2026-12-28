@@ -1,7 +1,7 @@
 //! Test only: saves people in a setup made by tools/vx.py the way the program does when it is started without MO2.
 //! `probe vsave <root> <editor ID>...` gives each of them other hair and saves; `-<editor ID>` takes someone out again. HAIR=n picks the n-th style that fits (1 when not set), PAINT=1 adds war paint, so that they get a skin of their own, KILL=n cuts the save off after n steps on disk, FAIL=n lets the disk refuse everything from then on, AT=n runs the command in DO before step n, as Vortex or another program might.
 //! `probe vlook <root>` changes nothing and tells what the program sees.
-//! `probe vmove <root>` does what the welcome page does with edits of 1.0.0: before our mod is in Vortex the button that makes it, afterwards Start. KILL and FAIL as above.
+//! `probe vmove <root>` does what the welcome page does with edits of 1.0.0: the button Start. KILL and FAIL as above.
 //! `probe vspot <root>` prints the place that was found; `probe vpick <root> <folder>|usual` picks one. MEANWHILE=<command> runs between looking and saving.
 use npcstudio::{esp::Key, face, home, save::{self, Store}, scene, setup::{self, Game}};
 use npcstudio::spot::{Kind, Spot};
@@ -22,7 +22,7 @@ fn tell(s: &Spot) { if s.off { println!("off\t{}", s.warning.as_deref().unwrap_o
 fn cut() { let num = |n: &str| std::env::var(n).ok().and_then(|s| s.parse::<usize>().ok()); if let Some(n) = num("KILL") { std::panic::set_hook(Box::new(|_| {})); save::safe::KILL.store(n, std::sync::atomic::Ordering::Relaxed); } if let Some(n) = num("FAIL") { save::safe::FAIL.store(n, std::sync::atomic::Ordering::Relaxed); } }
 fn place(a: &[String], root: &Path) {
     let mut s = spot(root); let r = match a[1].as_str() { "vpick" => { cut(); let p = PathBuf::from(&a[3]); s.choose((a[3] != "usual").then_some(p.as_path())).map(|_| String::new()) }
-        "vmove" => { cut(); match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if s.kind == Kind::Nowhere { s.hand_over().map(|z| format!("ZIP\t{}", z.display())) } else { s.settle().map(|n| format!("MOVED\t{n}")) })) { Ok(r) => r, Err(_) => { println!("CUT OFF"); std::process::exit(3); } } } _ => Ok(String::new()) };
+        "vmove" => { cut(); match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.settle().map(|n| format!("MOVED\t{n}")))) { Ok(r) => r, Err(_) => { println!("CUT OFF"); std::process::exit(3); } } } _ => Ok(String::new()) };
     println!("kind\t{:?}\t{:?}\t{}", s.kind, s.by, s.dir.display()); tell(&s); match r { Ok(t) => println!("{t}"), Err(e) => { println!("REFUSED\t{e}"); std::process::exit(1); } }
 }
 /// Not for the program: the simplest way to save into our Vortex mod, to show that the checks in tools/vxtest.py can be passed and which ones need more than this. PROTO=<our mod folder>|<folder of a mod with faces, winner first>|...
