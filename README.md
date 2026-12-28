@@ -24,7 +24,7 @@ NPC Studio is a Windows program that you run from Mod Organizer 2. Pick anyone i
 2. Add `NPC Studio.exe` to Mod Organizer 2's executables and run it from there.
 3. After the first save, press F5 in MO2, tick `NPC Studio Output` and `NPC Studio.esp`, and keep `NPC Studio.esp` at the bottom of the plugin list.
 
-NPC Studio needs Skyrim Special Edition or Anniversary Edition and a graphics driver with OpenGL 3.3. It is tested with Mod Organizer 2 and the Steam version of the game. Without MO2 it saves into Skyrim's Data folder. That, and the GOG, Epic and Microsoft versions, have not been tried on a real installation yet.
+NPC Studio needs Skyrim Special Edition or Anniversary Edition and a graphics driver with OpenGL 3.3. It is tested with Mod Organizer 2 and the Steam version of the game. A user has also confirmed that it works with Vortex when added as a tool. Without MO2 it saves into Skyrim's Data folder, and finding mismatched faces only works with MO2. The GOG, Epic and Microsoft versions have not been tried on a real installation yet.
 
 If something goes wrong, open an issue with the person's name, the mod their face comes from, and `NPC Studio log.txt`, which is next to the program. The log can contain folder names from your PC, so look through it first.
 
