@@ -1,5 +1,5 @@
 //! The face chosen for a person when several mods have one: what is in effect, the list of choices kept beside the originals, and the look a chosen face starts from.
-use crate::{esp::*, face::*, faces::{Source, Version}, save::{find, same_look, tidy, Store}, scene::base_loc_plain, setup::Game, vfs::Vfs};
+use crate::{esp::*, face::*, faces::{Source, Version}, save::{same_look, tidy, Store}, scene::base_loc_plain, setup::Game, vfs::Vfs, vortex::{find, real}};
 use std::{collections::HashMap, sync::RwLock};
 
 /// Where the untouched face of a person comes from when it is not simply the load order's.
@@ -43,7 +43,7 @@ impl Store {
         let had = self.pick_saved(k); let p = match (&p.base, had) { (Base::New(v), Some(h)) if h.news != Some(News::Changed) && (v.from == h.from || v.also.contains(&h.from)) && self.same_made(v) => Some(h), (Base::Order, None) if self.outdated(k).is_none_or(|s| s.on_new) => None, _ => Some(p) }; self.put_pick(k, p)
     }
     /// A preset can have been saved again in RaceMenu since its face was saved here.
-    fn same_made(&self, v: &Version) -> bool { let Source::Made(m) = &v.source else { return true }; std::fs::read(self.keep(&m.file)).is_ok_and(|b| b == m.mesh) }
+    fn same_made(&self, v: &Version) -> bool { let Source::Made(m) = &v.source else { return true }; self.kept(&m.file).is_some_and(|b| b == m.mesh) }
     /// Set the choice as it is, for undoing. Gives back what was there.
     pub fn put_pick(&self, k: Key, p: Option<Pick>) -> Option<Pick> { let mut w = self.chosen.now.write().unwrap(); match p { Some(p) => w.insert(k, p), None => w.remove(&k) } }
     /// What Save wrote is in effect now.
@@ -52,31 +52,31 @@ impl Store {
         for k in keys { match a.get(&k).cloned().filter(|p| p.is_face() && !gone.contains(&k)) { None => { a.remove(&k); b.remove(&k); } Some(mut p) => { if let Base::New(v) = p.base { p = Pick { base: Base::Kept(Box::new(v.look)), news: None, ..p }; } a.insert(k, p.clone()); b.insert(k, p); } } }
     }
     /// The untouched files of a chosen face. None: no choice in effect, or the file is not there.
-    pub fn chosen_file(&self, g: &Game, p: &Pick, f: &str) -> Option<Vec<u8>> { match &p.base { Base::New(v) => if f.starts_with("textures") { v.skin(g, self, f) } else { v.source.read(g, f) }, Base::Kept(_) => std::fs::read(self.keep(f)).ok().or_else(|| if f.starts_with("textures") { std::fs::read(self.dir.join(crate::save::os(f))).ok() } else { None }), /* a skin nobody painted on is only in the mod itself: they are big */ Base::Order => self.beneath(&g.vfs, f).map(|x| x.0) } }
+    pub fn chosen_file(&self, g: &Game, p: &Pick, f: &str) -> Option<Vec<u8>> { match &p.base { Base::New(v) => if f.starts_with("textures") { v.skin(g, self, f) } else { v.source.read(g, f) }, Base::Kept(_) => self.kept(f).or_else(|| if f.starts_with("textures") { std::fs::read(real(&self.dir.join(crate::save::os(f)), self.notes())?).ok() } else { None }), /* a skin nobody painted on is only in the mod itself: they are big */ Base::Order => self.beneath(&g.vfs, f).map(|x| x.0) } }
     /// Read the choices of everyone in our plugin, and see whether the mods they come from still have the same faces.
     pub fn read_picks(&self, vfs: &Vfs, db: &Db) {
-        let d = std::fs::read(self.list_file()).ok(); let good = self.good_list(); if d.is_none() && good.is_none() { return; } let looks = self.looks(db); let mut m = HashMap::new();
-        for e in whole(d.as_deref(), good.as_deref()) { let Some(k) = db.plugin_index(&e.who.0).map(|i| Key { plugin: i, id: e.who.1 }) else { continue }; let Some(ours) = looks.get(&k) else { continue }; let f = facegen_paths(db, k).0;
+        let there = |p: std::path::PathBuf| real(&p, self.notes()); let d = there(self.list_file()).and_then(|p| std::fs::read(p).ok()); let good = self.good_list(); if d.is_none() && good.is_none() { return; } let looks = self.looks(db); let mut m = HashMap::new();
+        for mut e in whole(d.as_deref(), good.as_deref()) { let Some(k) = db.plugin_index(&e.who.0).map(|i| Key { plugin: i, id: e.who.1 }) else { continue }; let Some(ours) = looks.get(&k) else { continue }; let f = facegen_paths(db, k).0; if let Some(n) = self.called(&e.from, &f) { e.from = n; }
             let theirs = db.plugin_index(&e.plugin).and_then(|p| db.recs.get(&k)?.1.iter().find(|l| l.plugin == p)).map(|l| { let mut n = npc_from(db, k, *l); tidy(&mut n); n });
-            let kept = std::fs::read_to_string(self.look_file(&f)).ok().map(|s| read_look(db, k, ours.female, &s)); let look = kept.clone().or(theirs.clone()).unwrap_or_else(|| ours.clone());
+            let kept = there(self.look_file(&f)).and_then(|p| std::fs::read_to_string(p).ok()).map(|s| read_look(db, k, ours.female, &s)); let look = kept.clone().or(theirs.clone()).unwrap_or_else(|| ours.clone());
             let news = self.news(vfs, &e.from, &f, kept.as_ref().zip(theirs.as_ref())); m.insert(k, Pick { from: e.from, plugin: e.plugin, base: Base::Kept(Box::new(look)), news }); }
         *self.chosen.now.write().unwrap() = m.clone(); *self.chosen.saved.write().unwrap() = m;
     }
     fn news(&self, vfs: &Vfs, from: &str, f: &str, looks: Option<(&Npc, &Npc)>) -> Option<News> {
         if crate::preset::name_of(from).is_some() { return None; } // a preset's face is finished, whatever happens to the preset
-        let folder = self.below.iter().filter(|r| r.file_name().is_some_and(|n| n.to_string_lossy() == from)).find_map(|r| find(r, f)).and_then(|p| std::fs::read(p).ok());
+        let folder = self.below.iter().filter(|r| self.label(r) == from).find_map(|r| find(r, f, self.notes())).and_then(|p| std::fs::read(p).ok());
         let Some(now) = folder.or_else(|| (0..vfs.archives.len()).rev().filter(|i| crate::faces::stem(vfs, *i) == from).find_map(|i| vfs.archives[i].read(f))) else { return (!self.below.is_empty()).then_some(News::Gone) };
         // other pieces mean another mesh too, so only the rest of the look is compared
-        let kept = std::fs::read(self.keep(f)).ok()?; (kept != now || looks.is_some_and(|(a, b)| !same_look(&Npc { parts: vec![], ..a.clone() }, &Npc { parts: vec![], ..b.clone() }))).then_some(News::Changed)
+        let kept = self.kept(f)?; (kept != now || looks.is_some_and(|(a, b)| !same_look(&Npc { parts: vec![], ..a.clone() }, &Npc { parts: vec![], ..b.clone() }))).then_some(News::Changed)
     }
-    fn list_file(&self) -> std::path::PathBuf { self.dir.join("NPC Studio").join(FILE) }
+    fn list_file(&self) -> std::path::PathBuf { self.own().join(FILE) }
     /// The look of a chosen face, beside its mesh in the originals.
     pub(crate) fn look_file(&self, mesh: &str) -> std::path::PathBuf { self.keep(mesh).with_extension("txt") }
     /// The list as it should be on disk for these people, or None when nobody has a chosen face.
     /// `not`: people whose new choice is not saved this time.
     pub(crate) fn list(&self, db: &Db, looks: &HashMap<Key, Npc>, not: &HashMap<Key, String>) -> Option<(std::path::PathBuf, String)> {
         let (now, was) = (self.chosen.now.read().unwrap(), self.chosen.saved.read().unwrap()); let mut v: Vec<Entry> = now.iter().filter(|x| !not.contains_key(x.0)).chain(was.iter().filter(|x| not.contains_key(x.0))).filter(|(_, p)| p.is_face()).filter_map(|(k, p)| Some(Entry { who: (db.plugins.get(k.plugin as usize)?.name.clone(), k.id), from: p.from.clone(), plugin: p.plugin.clone(), name: looks.get(k).map(|n| if n.name.is_empty() { n.edid.clone() } else { n.name.clone() })? })).collect();
-        v.sort_by(|a, b| a.name.cmp(&b.name).then(a.who.cmp(&b.who))); (!v.is_empty() || self.list_file().exists()).then(|| (self.list_file(), write(&v)))
+        v.sort_by(|a, b| a.name.cmp(&b.name).then(a.who.cmp(&b.who))); (!v.is_empty() || real(&self.list_file(), self.notes()).is_some()).then(|| (self.list_file(), write(&v)))
     }
 }
 /// The person as the load order has them, with a chosen face's look. Name, race, height, gear and everything else stay.

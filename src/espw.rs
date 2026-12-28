@@ -41,6 +41,7 @@ impl Lost { pub fn name(&self, k: Key) -> Option<&str> { (k != NONE && k.plugin 
     fn key(&mut self, name: &str, after: Option<u16>) -> u16 { let i = self.0.iter().position(|x| x.0.eq_ignore_ascii_case(name)).unwrap_or_else(|| { self.0.push((name.into(), after)); self.0.len() - 1 }); LOST + i as u16 } }
 /// The people in a plugin of ours, straight from the file: also those whose mods are not switched on.
 pub struct Old { pub masters: Vec<String>, people: Vec<(u32, u32, [u8; 8], Vec<u8>)> }
+impl Old { pub fn is_empty(&self) -> bool { self.people.is_empty() } }
 /// The fields of a record, or None when they do not fill it exactly.
 fn split(d: &[u8]) -> Option<Vec<(Tag, &[u8])>> {
     let mut r = crate::Rd::new(d); let mut v = vec![]; let mut big = None;
@@ -56,6 +57,8 @@ pub fn read(d: &[u8]) -> Option<Old> {
     Some(Old { masters, people })
 }
 impl Old {
+    /// The plugin that has them, and their number there.
+    pub fn who(&self) -> Vec<(String, u32)> { self.people.iter().filter_map(|p| Some((self.masters.get((p.1 >> 24) as usize)?.clone(), p.1 & 0xff_ffff))).collect() }
     /// Everyone's record as it is, for the load order that is there now.
     pub fn recs(&self, db: &Db, lost: &mut Lost) -> Vec<Rec> {
         let mut m = vec![]; let mut last = None; for n in &self.masters { m.push(match db.plugin_index(n) { Some(i) => { last = Some(i); i } None => lost.key(n, last) }); }

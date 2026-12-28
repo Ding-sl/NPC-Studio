@@ -18,20 +18,20 @@ fn creation(l: &str) -> bool { let Some(r) = l.strip_prefix("cc") else { return 
 fn official_names() { for p in ["ccbgssse001-fish.esm", "cckrtsse001_altar.esl", "cccbhsse001-gaunt.esl", "ccvsvsse004-beafarmer.esl"] { assert!(creation(p), "{p}"); } for p in ["cc_cause_3dnpcsynergy.esp", "ccor.esp", "ccsse001.esp", "3dnpc.esp", "dbm_cc_acarcanearcherhowpatch.esp"] { assert!(!creation(p), "{p}"); } }
 /// MO2 writes its own lists in UTF-8, but plugins.txt in the letters of the PC, because that is how the game reads it.
 pub(crate) fn lines(p: &Path) -> Vec<String> { std::fs::read(p).map(|b| { let b = b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b).to_vec(); crate::text(&b).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && (!l.starts_with('#') || is_plugin(l))).collect() }).unwrap_or_default() }
-fn is_plugin(p: &str) -> bool { let b = p.as_bytes(); b.len() > 4 && [&b".esp"[..], b".esm", b".esl"].iter().any(|e| b[b.len() - 4..].eq_ignore_ascii_case(e)) }
+pub(crate) fn is_plugin(p: &str) -> bool { let b = p.as_bytes(); b.len() > 4 && [&b".esp"[..], b".esm", b".esl"].iter().any(|e| b[b.len() - 4..].eq_ignore_ascii_case(e)) }
 /// Plugins that count as masters load before all others, whatever the list says.
 fn master(vfs: &Vfs, p: &str) -> bool { use std::io::Read; if !p.to_ascii_lowercase().ends_with(".esp") { return true; } let mut b = [0u8; 12]; vfs.loose(p).and_then(|f| std::fs::File::open(f).ok()).is_some_and(|mut f| f.read_exact(&mut b).is_ok()) && &b[..4] == b"TES4" && b[8] & 1 != 0 }
 const BASE: [&str; 5] = ["Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm"];
 
 /// `lists` = folder with plugins.txt / loadorder.txt, `game` = game root, `roots` = Data plus any mod folders, lowest priority first.
 pub fn open(game: &Path, lists: &Path, ini: Option<&Path>, roots: Vec<PathBuf>, store: &crate::save::Store) -> Game {
-    store.prepare(); let mut vfs = Vfs::new(roots);
+    store.prepare(); let mut vfs = Vfs::new(roots); store.lay_over(&mut vfs);
     let mut active: HashSet<String> = lines(&lists.join("plugins.txt")).iter().filter_map(|l| l.strip_prefix('*')).map(|s| s.to_ascii_lowercase()).collect();
     let ccc = lines(&game.join("Skyrim.ccc"));
     active.extend(BASE.iter().map(|s| s.to_ascii_lowercase())); active.extend(ccc.iter().map(|s| s.to_ascii_lowercase()));
     let named: Vec<String> = lines(&lists.join("plugins.txt")).iter().filter_map(|l| l.strip_prefix('*').map(String::from)).collect(); let own = || BASE.iter().map(|s| s.to_string()).chain(ccc.iter().cloned());
     // loadorder.txt is MO2's; without MO2 it can be left over from another tool, and the game only knows plugins.txt
-    let mut order: Vec<String> = if store.own_folder { lines(&lists.join("loadorder.txt")) } else { vec![] }; if order.is_empty() { order = own().collect(); } order.extend(named); order.extend(own());
+    let mut order: Vec<String> = if store.own_folder && store.by == crate::save::By::Mo2 { lines(&lists.join("loadorder.txt")) } else { vec![] }; if order.is_empty() { order = own().collect(); } order.extend(named); order.extend(own());
     let mut seen = HashSet::new();
     order.retain(|p| { let l = p.to_ascii_lowercase(); is_plugin(p) && active.contains(&l) && seen.insert(l.clone()) && vfs.loose(&l).is_some() });
     let (mut first, rest): (Vec<String>, Vec<String>) = order.into_iter().partition(|p| master(&vfs, p)); first.extend(rest); let order = &mut first; let mut order = std::mem::take(order);
@@ -51,7 +51,7 @@ pub fn open(game: &Path, lists: &Path, ini: Option<&Path>, roots: Vec<PathBuf>, 
     for p in &order { let s = &p[..p.len() - 4]; arch.push(format!("{s}.bsa")); arch.push(format!("{s} - Textures.bsa")); }
     let mut seen = HashSet::new();
     for a in arch { if seen.insert(a.to_ascii_lowercase()) { vfs.add_archive(&a); } }
-    let mine = store.dir.join(&store.plugin); let ours_off = !store.plugin.is_empty() && mine.is_file() && !order.iter().any(|p| p.eq_ignore_ascii_case(&store.plugin));
+    let mine = store.dir.join(&store.plugin); let mine = crate::vortex::real(&mine, vfs.notes).unwrap_or(mine); let ours_off = !store.plugin.is_empty() && mine.is_file() && !order.iter().any(|p| p.eq_ignore_ascii_case(&store.plugin));
     if ours_off { vfs.pinned.insert(store.plugin.to_ascii_lowercase(), mine); order.push(store.plugin.clone()); }
     // whatever its place in the list, our plugin is read last: it may use parts from any other mod
     let mut after_ours = vec![]; if let Some(i) = order.iter().position(|p| p.eq_ignore_ascii_case(&store.plugin)) { let me = order.remove(i); if !ours_off { after_ours = order[i..].to_vec(); } order.push(me); }

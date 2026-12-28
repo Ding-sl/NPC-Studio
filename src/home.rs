@@ -53,9 +53,14 @@ pub fn wrong_game(game: &Path) -> Option<String> {
 pub fn steam_libraries(vdf: &str) -> Vec<PathBuf> { vdf.lines().filter_map(|l| { let mut q = l.trim().split('"').skip(1).step_by(2); (q.next()?.eq_ignore_ascii_case("path")).then(|| q.next()).flatten().map(|p| PathBuf::from(p.replace("\\\\", "\\"))) }).collect() }
 /// Where Epic put something, from one of its manifest files.
 pub fn epic_folder(item: &str) -> Option<PathBuf> { let l = item.lines().find(|l| l.trim_start().starts_with("\"InstallLocation\""))?; let v = l.split_once(':')?.1.trim().trim_end_matches(','); Some(PathBuf::from(v.trim_matches('"').replace("\\\\", "\\").replace("\\/", "/"))) }
+/// The game that Vortex manages, from a copy of what it knows (it writes one every hour): settings, gameMode, discovered, skyrimse, path.
+pub fn vortex_game(json: &str) -> Option<PathBuf> {
+    use crate::vortex::{parse, Json}; let mut j = parse(json)?; for k in ["settings", "gameMode", "discovered", "skyrimse", "path"] { let Json::Object(o) = j else { return None }; j = o.into_iter().find(|x| x.0 == k)?.1; } match j { Json::Text(t) if !t.is_empty() => Some(t.into()), _ => None }
+}
+/// Is this a folder with the game in it?
+pub fn is_game(p: &Path) -> bool { p.join("SkyrimSE.exe").is_file() && p.join("Data").is_dir() }
 /// The game folder a file of ours is in or below.
-pub fn around(p: &Path) -> Option<PathBuf> { p.ancestors().find(|d| d.join("SkyrimSE.exe").is_file() && d.join("Data").is_dir()).map(|d| d.into()) }
-
+pub fn around(p: &Path) -> Option<PathBuf> { p.ancestors().find(|d| is_game(d)).map(|d| d.into()) }
 
 #[cfg(test)]
 mod tests {
@@ -84,6 +89,7 @@ mod tests {
         assert_eq!(plain(&g, &pc).dir, d.join("l/Skyrim Special Edition EPIC")); put(d.join("l/Skyrim Special Edition/plugins.txt"), b""); assert_eq!(plain(&g, &pc).dir, d.join("l/Skyrim Special Edition"));
         assert_eq!(around(&g.join("Data/Tools/NPC Studio.exe")), Some(g.clone())); assert!(wrong_game(&g).is_none()); put(d.join("vr/SkyrimVR.exe"), b""); assert!(wrong_game(&d.join("vr")).is_some_and(|e| e.contains("Skyrim VR")));
         assert_eq!(steam_libraries("\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"C:\\\\Program Files (x86)\\\\Steam\"\n\t\t\"label\"\t\t\"\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"E:\\\\Games\"\n"), [PathBuf::from("C:\\Program Files (x86)\\Steam"), PathBuf::from("E:\\Games")]);
+        assert_eq!(vortex_game(r#"{"settings": {"window": {"size": 3}, "gameMode": {"discovered": {"fallout4": {"path": "D:\\F4"}, "skyrimse": {"tools": {}, "path": "E:\\Games\\Skyrim 2"}}}}, "persistent": {}}"#), Some("E:\\Games\\Skyrim 2".into())); assert_eq!(vortex_game(r#"{"settings": {"gameMode": {"discovered": {"skyrimse": {}}}}}"#), None);
         assert_eq!(epic_folder("{\n\t\"FormatVersion\": 0,\n\t\"InstallLocation\": \"D:\\\\Epic\\\\Skyrim\",\n}"), Some(PathBuf::from("D:\\Epic\\Skyrim"))); let _ = std::fs::remove_dir_all(&d);
     }
 }

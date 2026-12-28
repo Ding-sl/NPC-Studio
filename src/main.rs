@@ -1,9 +1,11 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod give;
 mod ui;
-use npcstudio::{esp::Key, face::*, home, save::{self, Store}, scene::{self, Head}, setup::{self, Game}};
+use npcstudio::{esp::Key, face::*, home, save::{self, By, Store}, scene::{self, Head}, setup::{self, Game}, spot::{Kind, Spot, Standing}};
 use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::{mpsc, Arc, Condvar, Mutex}};
 
-pub struct Core { pub game: Game, pub cache: Cache, pub people: Vec<Person>, pub parts: Vec<HeadPart>, pub store: Store, /// looks already in our mod, and looks waiting to be saved
+pub struct Core { pub game: Game, pub cache: Cache, pub people: Vec<Person>, pub parts: Vec<HeadPart>, pub store: Store, /// where edits go when the program was not started from MO2
+    pub spot: Option<Spot>, /// looks already in our mod, and looks waiting to be saved
     /// mods with a face for each person, and the towns and hold they belong to (true: a hold)
     pub faces: HashMap<Key, Vec<String>>, pub places: HashMap<Key, Vec<(String, bool)>>, pub saved: Mutex<HashMap<Key, Npc>>, pub pending: Mutex<HashMap<Key, Npc>> }
 impl Core { /* one lock at a time: the window takes both in the other order, and the two would wait for each other forever */ pub fn look(&self, k: Key) -> Option<Npc> { let p = self.pending.lock().unwrap().get(&k).cloned(); if p.is_some() { return p; } self.saved.lock().unwrap().get(&k).cloned() } }
@@ -17,8 +19,15 @@ pub type Apply = Box<dyn FnOnce(&mut ui::App, &eframe::glow::Context, &mut efram
 pub enum Done { Ready(Arc<Core>), Failed(String), Thumb(Key, Option<(Box<Head>, npcstudio::render::Files)>), Open(Key, Option<(Arc<Head>, Box<Head>, npcstudio::render::Files)>), Choice(u32, usize, Option<(Box<Head>, npcstudio::render::Files, bool)>), Step(usize, usize), Saved(Result<save::Report, String>), Checked(Box<Checks>), Misfits(Vec<Key>), Apply(Apply) }
 /// What the finish screen reports about the saved mod.
 pub struct Checks { /// why a saved file is not right
-    pub broken: Option<String>, pub missing: Vec<String>, pub mod_on: bool, pub plugin_on: bool, /// plugins it needs that load after it
-    pub late: Vec<String>, pub hidden: Option<(String, usize)>, pub covered: usize }
+    pub broken: Option<String>, pub missing: Vec<String>, pub mod_on: bool, /// plugins it needs that load after it
+    pub late: Vec<String>, pub hidden: Option<(String, usize)>, pub covered: usize, /// plugins it needs
+    pub needs: Vec<String>, pub now: Outside }
+/// What the mod manager has made of our mod by now. Without MO2 this changes while the program is open.
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct Outside { pub plugin_on: bool, /// plugins that load after ours
+    pub after: Vec<String>, /// what is saved has reached the game's Data folder; only looked at for a folder the user picked
+    pub there: bool, /// with our mod in Vortex
+    pub standing: Option<Standing> }
 #[derive(Default)]
 pub struct Queue { pub jobs: Mutex<Vec<Job>>, pub bell: Condvar, pub have: Mutex<HashSet<(String, bool)>> }
 
@@ -47,21 +56,37 @@ fn origin(g: &Game, p: &str) -> String { let n = plain(p); if g.official(p) && p
 fn plain(p: &str) -> String { p.trim_end_matches(".esp").trim_end_matches(".esm").trim_end_matches(".esl").to_string() }
 /// Look at the saved mod on disk and at how the mod manager loads it.
 pub fn checks(c: &Core) -> Checks {
-    let looks = c.saved.lock().unwrap().clone(); let g = &c.game; let plugin_on = !g.ours_off && g.db.plugin_index(&c.store.plugin).is_some(); let (broken, needs, missing) = match save::verify(g, &c.store, &looks) { Ok((n, m)) => (None, n, m), Err(e) => (Some(e), vec![], vec![]) };
+    let looks = c.saved.lock().unwrap().clone(); let g = &c.game; let now = outside(c); let plugin_on = !g.ours_off && g.db.plugin_index(&c.store.plugin).is_some(); let (broken, needs, missing) = match save::verify(g, &c.store, &looks) { Ok((n, m)) => (None, n, m), Err(e) => (Some(e), vec![], vec![]) };
     // people added in this session are not in the mod manager's view yet, so only the ones it already had can be compared
     let me = g.db.plugin_index(&c.store.plugin); let old: Vec<Key> = if plugin_on { looks.keys().filter(|k| g.db.recs.get(k).is_some_and(|r| r.1.iter().any(|l| Some(l.plugin) == me))).copied().collect() } else { vec![] };
-    let r = Checks { broken, missing, mod_on: g.vfs.loose(&c.store.plugin).is_some(), plugin_on, late: late(c, &needs), hidden: hidden(c), covered: save::covered(g, &c.store, &old) };
-    log(&format!("checks: broken {:?}, missing {:?}, on {} {}, late {:?}, hidden {:?}, covered {}", r.broken, r.missing, r.mod_on, r.plugin_on, r.late, r.hidden, r.covered)); r
+    let r = Checks { broken, missing, mod_on: g.vfs.loose(&c.store.plugin).is_some(), late: late(&needs, &now.after), hidden: hidden(c, &now.after), covered: save::covered(g, &c.store, &old), needs, now };
+    log(&format!("checks: broken {:?}, missing {:?}, on {} {}, late {:?}, hidden {:?}, covered {}, {:?}", r.broken, r.missing, r.mod_on, r.now.plugin_on, r.late, r.hidden, r.covered, r.now.standing)); r
+}
+/// Look at the mod manager again. Quick, but it reads files: not in the window's thread.
+pub fn outside(c: &Core) -> Outside {
+    let g = &c.game; let me = g.db.plugin_index(&c.store.plugin); let mut o = Outside { plugin_on: !g.ours_off && me.is_some(), after: g.after_ours.clone(), there: true, standing: None };
+    let Some(s) = c.spot.as_ref().filter(|_| c.store.by != By::Mo2) else { return o };
+    // the game's own list. Plugins that count as masters load first, wherever they stand in it
+    if let Ok(b) = std::fs::read(s.lists.dir.join("plugins.txt")) { let master = |p: &str| g.db.plugin_index(p).is_some_and(|i| g.db.plugins[i as usize].esm); let v: Vec<String> = npcstudio::text(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b)).lines().filter_map(|l| l.trim().strip_prefix('*')).map(|l| l.to_string()).collect();
+        let at = v.iter().position(|p| p.eq_ignore_ascii_case(&c.store.plugin)); o.plugin_on = at.is_some(); o.after = at.map(|i| v[i + 1..].iter().filter(|p| !master(p)).cloned().collect()).unwrap_or_default(); }
+    if s.kind == Kind::Folder { let f = |d: &std::path::Path| std::fs::read(d.join(&c.store.plugin)).ok(); o.there = f(&c.store.dir).is_some_and(|b| f(&s.game.join("Data")) == Some(b)); }
+    o.standing = standing(c); if let Some(s) = &o.standing { o.plugin_on = s.plugin_on; } o
+}
+/// How our mod stands in Vortex. `--standing waiting|off|beaten|plugin|lost|good` pretends, also several with commas, or read each time from a file that is named there.
+fn standing(c: &Core) -> Option<Standing> {
+    let Some(w) = arg("--standing") else { let s = c.spot.as_ref().filter(|_| c.store.vortex.is_some())?; let p: Vec<(String, String)> = c.saved.lock().unwrap().keys().map(|k| facegen_paths(&c.game.db, *k)).collect(); return Some(npcstudio::standing::standing(&c.store, &s.game.join("Data"), &s.lists.dir, &p)); }; let w = std::fs::read_to_string(&w).unwrap_or(w); let has = |n: &str| w.trim().split(',').any(|x| x == n);
+    Some(Standing { waiting: if has("waiting") { 3 } else { 0 }, off: has("off"), beaten: if has("beaten") { vec![("KS Hair for Northbourne".into(), 2), ("Northbourne NPCs of Whiterun Hold".into(), 1)] } else { vec![] }, plugin_on: !has("plugin") && !has("off"), lost: if has("lost") { 2 } else { 0 } })
 }
 /// Plugins our plugin uses that load after it. The game crashes at the main menu then.
-pub fn late(c: &Core, needs: &[String]) -> Vec<String> { needs.iter().filter(|n| c.game.after_ours.iter().any(|a| a.eq_ignore_ascii_case(n))).cloned().collect() }
+pub fn late(needs: &[String], after: &[String]) -> Vec<String> { needs.iter().filter(|n| after.iter().any(|a| a.eq_ignore_ascii_case(n))).cloned().collect() }
 /// The plugin after ours that overrides the most edited people, and how many.
-pub fn hidden(c: &Core) -> Option<(String, usize)> {
-    let later: HashSet<u16> = c.game.after_ours.iter().filter_map(|p| c.game.db.plugin_index(p)).collect(); let mut over: HashMap<u16, usize> = HashMap::new(); for k in c.saved.lock().unwrap().keys() { if let Some(l) = c.game.db.recs.get(k).and_then(|r| r.1.iter().rev().find(|l| later.contains(&l.plugin))) { *over.entry(l.plugin).or_default() += 1; } }
+pub fn hidden(c: &Core, after: &[String]) -> Option<(String, usize)> {
+    let later: HashSet<u16> = after.iter().filter_map(|p| c.game.db.plugin_index(p)).collect(); let mut over: HashMap<u16, usize> = HashMap::new(); for k in c.saved.lock().unwrap().keys() { if let Some(l) = c.game.db.recs.get(k).and_then(|r| r.1.iter().rev().find(|l| later.contains(&l.plugin))) { *over.entry(l.plugin).or_default() += 1; } }
     over.into_iter().max_by_key(|x| x.1).map(|(p, n)| (c.game.db.plugins[p as usize].name.clone(), n))
 }
 /// A damaged mesh must not take the program down.
 fn guard<T>(f: impl FnOnce() -> Option<T>) -> Option<T> { std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(None) }
+fn flag(name: &str) -> bool { std::env::args().any(|a| a == name) }
 fn arg(name: &str) -> Option<String> { let a: Vec<String> = std::env::args().collect(); a.iter().position(|x| x == name).and_then(|i| a.get(i + 1)).cloned() }
 /// Started from MO2? Its virtual file system is loaded into this process.
 pub fn inside_mo2() -> bool {
@@ -111,16 +136,40 @@ fn mo2_inis() -> Vec<PathBuf> {
 #[cfg(not(windows))]
 fn mo2_inis() -> Vec<PathBuf> { vec![] }
 /// Is an MO2 running that could have started this program?
-pub fn mo2_running() -> bool { !mo2_inis().is_empty() }
-fn open_game() -> Result<(Game, Store), String> {
+pub fn mo2_running() -> bool { !mo2_inis().is_empty() || flag("--mo2-runs") }
+const NO_GAME: &str = "Skyrim Special Edition was not found. Run its launcher once so Windows knows where it is, then try again. If that does not help, put the NPC Studio folder into the folder with SkyrimSE.exe.";
+/// Does this start have to ask where edits go? Not from MO2, and not when the command line says it.
+pub fn greets() -> bool { !inside_mo2() && ["--output", "--data", "--instance"].iter().all(|a| arg(a).is_none()) }
+/// The game when nobody has to be asked: what the command line says, what the user picked, the folder this program lies or was started in, the copy that Vortex manages when Vortex started us, and only then what Windows knows.
+fn own_game(pc: &home::Pc) -> Option<(PathBuf, &'static str)> {
+    if let Some(p) = arg("--game") { return Some((p.into(), "command line")); } let found = |p: Option<PathBuf>, why| p.map(|p| (p, why));
+    found(npcstudio::settings::Settings::read(&pc.local).game().filter(|g| home::is_game(g)), "picked by the user").or_else(|| found(std::env::current_exe().ok().and_then(|p| home::around(&p)), "around this program")).or_else(|| found(std::env::current_dir().ok().and_then(|p| home::around(&p)), "started in"))
+        .or_else(|| found(give::vortex_game().filter(|_| give::from_vortex()), "from Vortex")).or_else(|| found(game_folder(), "from Windows"))
+}
+/// The game and the place to save, when no MO2 says it. Without a game the page asks for it.
+fn find_spot() -> Result<Spot, String> {
+    let pc = pc(); let (g, why) = own_game(&pc).unwrap_or_default(); if let Some(e) = home::wrong_game(&g) { return Err(e); } let mut s = spot_for(&g, &pc); if let Some(w) = arg("--spot") { s.pretend(&w); } log(&format!("folders {pc:?}, game {why}. {}", told(&s))); Ok(s)
+}
+fn spot_for(g: &std::path::Path, pc: &home::Pc) -> Spot { Spot::find_for(g, &home::plain(g, pc), pc, give::from_vortex()) }
+/// One line for the log.
+fn told(s: &Spot) -> String { format!("{}, lists {:?}, {:?} {:?} {}, staging {:?}, {} from an older version, warning {:?}, trouble {:?}", s.game.display(), s.lists, s.by, s.kind, s.dir.display(), s.staging, s.old, s.warning, s.trouble) }
+/// The user points at another copy of the game. Remembered for the next start.
+fn other_game(p: &std::path::Path) -> Result<Spot, String> {
+    if let Some(e) = home::wrong_game(p) { return Err(e); } let g = home::around(p).ok_or("There is no Skyrim Special Edition in that folder. Pick the one with SkyrimSE.exe and Data in it")?; let pc = pc(); npcstudio::settings::remember_game(&pc.local, Some(&g)).map_err(|e| format!("NPC Studio could not write down your choice: {e}"))?; let s = spot_for(&g, &pc); log(&format!("another game: {}", told(&s))); Ok(s)
+}
+/// What saving works with, for the place the user has.
+fn store(s: &Spot) -> Store { s.store() }
+fn open_game(spot: Option<&Spot>) -> Result<(Game, Store), String> {
+    if let Some(s) = spot { let st = store(s); log(&format!("game {}, lists {:?}, saving to {}, {} mods with faces below", s.game.display(), s.lists, st.dir.display(), st.below.len()));
+        return Ok((s.open(&st), st)); }
     let out = arg("--output").map(|o| Store { dir: o.into(), plugin: save::PLUGIN.into(), own_folder: true, ..Default::default() });
     if let Some(d) = arg("--data") { let d = PathBuf::from(d); let l = d.join("order.txt"); let t = d.join(".lists"); let _ = std::fs::create_dir_all(&t); let st = out.unwrap_or_default();
         let o = std::fs::read_to_string(&l).map_err(|e| e.to_string())?; std::fs::write(t.join("loadorder.txt"), &o).ok(); std::fs::write(t.join("plugins.txt"), o.lines().map(|l| format!("*{l}\n")).collect::<String>()).ok(); return Ok((setup::open(&d, &t, None, vec![d.clone()], &st), st)); }
-    let none = "Skyrim Special Edition was not found. Run its launcher once so Windows knows where it is, then try again. If that does not help, put the NPC Studio folder into the folder with SkyrimSE.exe."; let good = |g: PathBuf| match home::wrong_game(&g) { Some(e) => Err(e), None => Ok(g) };
-    if let (Some(i), Some(p)) = (arg("--instance"), arg("--profile")) { let g = game_folder().ok_or(none)?; let i = PathBuf::from(i); let mut st = out.unwrap_or_else(|| setup::output(&i.join("mods"))); st.below = setup::face_mods(&i.join("profiles").join(&p), &i.join("mods"), &i.join("overwrite"), &st.dir); return Ok((setup::open_mo2(&g, &i, &p, &st), st)); }
+    let good = |g: PathBuf| match home::wrong_game(&g) { Some(e) => Err(e), None => Ok(g) };
+    if let (Some(i), Some(p)) = (arg("--instance"), arg("--profile")) { let g = game_folder().ok_or(NO_GAME)?; let i = PathBuf::from(i); let mut st = out.unwrap_or_else(|| setup::output(&i.join("mods"))); st.below = setup::face_mods(&i.join("profiles").join(&p), &i.join("mods"), &i.join("overwrite"), &st.dir); return Ok((setup::open_mo2(&g, &i, &p, &st), st)); }
     let pc = pc(); let inis = if inside_mo2() { mo2_inis() } else { vec![] }; let mo2 = home::inside(&inis, &pc); log(&format!("folders {pc:?}, settings {inis:?}, mo2 {mo2:?}"));
     // many lists come with their own copy of the game, and MO2 shows its mods only there
-    let g = good(mo2.as_ref().and_then(|m| m.0.game.clone()).filter(|_| arg("--game").is_none()).or_else(game_folder).ok_or(none)?)?; let lists = match &mo2 { Some(m) => m.1.clone(), None => home::plain(&g, &pc) };
+    let g = good(mo2.as_ref().and_then(|m| m.0.game.clone()).filter(|_| arg("--game").is_none()).or_else(game_folder).ok_or(NO_GAME)?)?; let lists = match &mo2 { Some(m) => m.1.clone(), None => home::plain(&g, &pc) };
     let mods = mo2.as_ref().map(|m| &m.0).filter(|m| m.mods.is_dir());
     // without its mods folder everything would be written through MO2, into whichever mod has a file of that name
     if inside_mo2() && mods.is_none() && out.is_none() { return Err("NPC Studio was started from MO2 but could not find MO2's settings or mods folder, so it does not know where to save. Please report this and send NPC Studio log.txt. Until then, make an empty mod in MO2, open the settings of the NPC Studio entry in its list of programs, and write --output \"the folder of that mod\" under Arguments.".into()); } let mut st = out.or_else(|| mods.map(|m| setup::output(&m.mods))).unwrap_or_else(|| Store { dir: g.join("Data"), plugin: save::PLUGIN.into(), own_folder: false, ..Default::default() }); if let Some(m) = mods { st.below = setup::face_mods(&m.prof, &m.mods, &m.over, &st.dir); }
@@ -154,10 +203,15 @@ fn run() -> eframe::Result {
     eframe::run_native(ui::TITLE, opt, Box::new(move |cc| {
         let ctx = cc.egui_ctx.clone(); let tx2 = tx.clone();
         std::thread::spawn(move || {
-            let core = match std::panic::catch_unwind(open_game).unwrap_or_else(|_| Err("The load order could not be read. Details are in NPC Studio log.txt.".into())).and_then(|(g, s)| match s.safe.trouble() { Some(t) => Err(t), None => Ok((g, s)) }) {
-                Ok((g, store)) => { let people = people(&g, &store); let parts = g.db.all(b"HDPT").into_iter().filter_map(|k| head_part(&g.db, k)).filter(|h| h.flags & 1 != 0 && h.flags & 8 == 0 && !h.model.is_empty()).collect(); let saved = Mutex::new(store.looks(&g.db)); let again: std::collections::HashMap<Key, Npc> = { let s = saved.lock().unwrap(); store.to_repair().into_iter().filter_map(|k| Some((k, s.get(&k)?.clone()))).collect() }; let faces = npcstudio::faces::counts(&g, &store); let names = npcstudio::places::names(&g.db); let places = people.iter().map(|p| (p.key, npcstudio::places::of_person(&g.db, &store, &names, p.key))).filter(|x| !x.1.is_empty()).collect(); Arc::new(Core { people, faces, places, parts, saved, pending: Mutex::new(again), store, game: g, cache: Cache::default() }) }
+            // where edits go: the welcome page shows it and waits for Start. Moving edits of an older version there can fail, and then the page says why
+            let (mut spot, mut moved) = (None, 0); if greets() { let mut s = match std::panic::catch_unwind(find_spot).unwrap_or_else(|_| Err("The game could not be looked for. Details are in NPC Studio log.txt.".into())) { Ok(s) => s, Err(e) => { let _ = tx.send(Done::Failed(e)); ctx.request_repaint(); return; } }; let (go, start) = mpsc::channel(); let mut ask = !flag("--start") || !s.ready(); let mut wrong = None;
+                loop { if ask { let _ = tx.send(ui::welcome(s, go.clone(), wrong.take())); ctx.request_repaint(); s = match start.recv() { Ok(s) => s, Err(_) => return }; }
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.settle())).unwrap_or_else(|_| Err("Something unexpected went wrong. Details are in NPC Studio log.txt".into())) { Ok(n) => { moved = n; for n in s.notes.drain(..) { log(&n); } break; } Err(e) => { for n in s.notes.drain(..) { log(&n); } log(&format!("the place to save is not ready: {e}")); wrong = Some(e); ask = true; } } }
+                if let Some(g) = game_folder().filter(|_| arg("--spot").is_some()) { s.dir = if s.kind == Kind::Data { g.join("Data") } else { std::env::temp_dir().join("npcstudio pretended mod") }; s.game = g; } /* only the page was pretended */ let _ = tx.send(ui::settled()); if moved > 0 { log(&format!("{moved} people moved to {}", s.dir.display())); } spot = Some(s); }
+            let core = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| open_game(spot.as_ref()))).unwrap_or_else(|_| Err("The load order could not be read. Details are in NPC Studio log.txt.".into())).and_then(|(g, s)| match s.safe.trouble() { Some(t) => Err(t), None => Ok((g, s)) }) {
+                Ok((g, store)) => { let people = people(&g, &store); let parts = g.db.all(b"HDPT").into_iter().filter_map(|k| head_part(&g.db, k)).filter(|h| h.flags & 1 != 0 && h.flags & 8 == 0 && !h.model.is_empty()).collect(); let saved = Mutex::new(store.looks(&g.db)); let again: std::collections::HashMap<Key, Npc> = { let s = saved.lock().unwrap(); store.to_repair().into_iter().filter_map(|k| Some((k, s.get(&k)?.clone()))).collect() }; let faces = npcstudio::faces::counts(&g, &store); let names = npcstudio::places::names(&g.db); let places = people.iter().map(|p| (p.key, npcstudio::places::of_person(&g.db, &store, &names, p.key))).filter(|x| !x.1.is_empty()).collect(); Arc::new(Core { spot, people, faces, places, parts, saved, pending: Mutex::new(again), store, game: g, cache: Cache::default() }) }
                 Err(e) => { let _ = tx.send(Done::Failed(e)); ctx.request_repaint(); return; } };
-            log(&format!("loaded {} plugins, {} archives, {} people, {} already in our mod, switched on: {}. problems: {:?} {:?}", core.game.db.plugins.len(), core.game.vfs.archives.len(), core.people.len(), core.saved.lock().unwrap().len(), !core.game.ours_off, core.game.vfs.problems, core.game.db.problems)); let _ = tx.send(Done::Ready(core.clone())); ctx.request_repaint(); { let (core, tx, ctx) = (core.clone(), tx.clone(), ctx.clone()); std::thread::spawn(move || { let t = std::time::Instant::now(); let v = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scene::misfits(&core.game, &core.cache, &core.store))).unwrap_or_default(); log(&format!("{} faces hidden by later plugins, looked for {:?}", v.len(), t.elapsed())); if !v.is_empty() { let _ = tx.send(Done::Misfits(v)); ctx.request_repaint(); } }); }
+            log(&format!("loaded {} plugins, {} archives, {} people, {} already in our mod, switched on: {}. problems: {:?} {:?}", core.game.db.plugins.len(), core.game.vfs.archives.len(), core.people.len(), core.saved.lock().unwrap().len(), !core.game.ours_off, core.game.vfs.problems, core.game.db.problems)); let _ = tx.send(Done::Ready(core.clone())); if moved > 0 { let _ = tx.send(ui::moved(moved)); } ctx.request_repaint(); { let (core, tx, ctx) = (core.clone(), tx.clone(), ctx.clone()); std::thread::spawn(move || { let t = std::time::Instant::now(); let hair = Mutex::new(vec![]); let v = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scene::misfits(&core.game, &core.cache, &core.store, &|k, h| if let Some(x) = npcstudio::hairs::other(&core.game, &core.store, k, h) { hair.lock().unwrap().push(x); }))).unwrap_or_default(); let _ = tx.send(Done::Apply(ui::hair_seen(hair.into_inner().unwrap_or_default()))); log(&format!("{} faces hidden by later plugins, looked for {:?}", v.len(), t.elapsed())); if !v.is_empty() { let _ = tx.send(Done::Misfits(v)); ctx.request_repaint(); } }); }
             for _ in 0..3 { let (core, q, tx, ctx) = (core.clone(), q2.clone(), tx.clone(), ctx.clone()); std::thread::spawn(move || loop {
                 let job = { let mut j = q.jobs.lock().unwrap(); while j.is_empty() { j = q.bell.wait(j).unwrap(); } j.pop().unwrap() };
                 let files = |h: &Head, small: bool| { let have = q.have.lock().unwrap().clone(); let mut f = npcstudio::render::read_files(&core.game.vfs, h, |f| have.contains(&(f.to_string(), small))); if small { npcstudio::render::shrink(&mut f); } f };

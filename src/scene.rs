@@ -60,10 +60,10 @@ fn misfit(g: &Game, st: &Store, k: Key, now: Loc, n: &nif::Nif, list: &[HeadPart
     for l in db.recs.get(&k)?.1.iter().rev().filter(|l| Some(l.plugin) != me && l.plugin != now.plugin) { let x = npc_from(db, k, *l); let Some(r) = race(db, x.race) else { continue }; let p = parts(db, &x, &r); let s = set(&p); if s == file { return Some(Some(*l)); } if head(&p) && !swapped(&p) { let fit = s.intersection(&file).count(); if best.is_none_or(|b| fit > b.0) { best = Some((fit, *l)); } } }
     bad.then_some(best.map(|b| b.1))
 }
-/// People whose face comes from a mod folder while a later plugin puts other data on them.
-pub fn misfits(g: &Game, c: &Cache, st: &Store) -> Vec<Key> {
+/// People whose face comes from a mod folder while a later plugin puts other data on them. `look` gets every face that is read on the way.
+pub fn misfits(g: &Game, c: &Cache, st: &Store, look: &(dyn Fn(Key, &Head) + Sync)) -> Vec<Key> {
     use rayon::prelude::*; if st.below.is_empty() { return vec![]; }
-    g.db.all(b"NPC_").into_par_iter().filter(|k| g.db.recs[k].1.len() > 1 && st.in_mod(&facegen_paths(&g.db, *k).0)).filter(|k| base_npc(&g.db, st, *k).is_some_and(|n| !(n.template_flags & 1 != 0 && n.template.is_some())) && load(g, c, st, *k, false).is_some_and(|h| h.fix.is_some())).collect()
+    g.db.all(b"NPC_").into_par_iter().filter(|k| g.db.recs[k].1.len() > 1 && st.in_mod(&facegen_paths(&g.db, *k).0)).filter(|k| base_npc(&g.db, st, *k).is_some_and(|n| !(n.template_flags & 1 != 0 && n.template.is_some())) && load(g, c, st, *k, false).is_some_and(|h| { look(*k, &h); h.fix.is_some() })).collect()
 }
 /// `deep` also reads what is only needed for editing (the exported skin).
 pub fn load(g: &Game, c: &Cache, st: &Store, k: Key, deep: bool) -> Option<Head> { load_as(g, c, st, k, st.pick(k).as_ref(), deep) }

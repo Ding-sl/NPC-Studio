@@ -1,11 +1,18 @@
 //! Saving: a normal mod folder with one plugin, exported faces and skins, plus untouched copies of whatever was replaced.
-use crate::{bc7, dds, esp::*, espw, face::*, nif, nifw::{self, Doc, Part}, scene::{self, Head, Kind}, setup::Game, vfs::Vfs};
+use crate::{bc7, dds, esp::*, espw, face::*, nif, nifw::{self, Doc, Part}, scene::{self, Head, Kind}, setup::Game, vfs::Vfs, vortex::{self, real}};
 use std::{collections::{BTreeMap, HashMap}, path::{Path, PathBuf}, sync::Arc};
 
+/// What puts mods into the game on this PC.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum By { #[default] Mo2, Vortex, /// something else, or nothing at all
+    Other }
 #[derive(Clone, Default)]
-pub struct Store { pub dir: PathBuf, pub plugin: String, /// true when `dir` is its own mod folder rather than the game's Data
+pub struct Store { pub by: By, pub dir: PathBuf, pub plugin: String, /// true when `dir` is its own mod folder rather than the game's Data
     pub own_folder: bool, /// mod folders that hold faces, highest priority first, without ours; empty when unknown
-    pub below: Vec<PathBuf>, /// people whose face another mod changed after they were edited here
+    pub below: Vec<PathBuf>, /// Vortex's list, when our mod is in its folder of mods
+    pub vortex: Option<Arc<crate::vortex::Deployed>>, /// with Vortex, the mods in `below` and which of them wins each face
+    pub others: Option<Arc<crate::vortex::Below>>, /// where originals, the list of chosen faces and the last good plugin are; empty: in `NPC Studio` inside `dir`
+    pub side: PathBuf, /// people whose face another mod changed after they were edited here
     pub stale: Arc<std::sync::RwLock<HashMap<Key, Stale>>>, /// people who wear the face of a mod the user picked
     pub chosen: Arc<crate::chosen::Chosen>, /// what keeps the saved mod whole
     pub safe: Arc<safe::Safe> }
@@ -52,18 +59,22 @@ fn unmatched(db: &Db, n: &Npc, r: &Race, file: &[&str]) -> (Vec<String>, Vec<Str
 pub fn find(root: &Path, f: &str) -> Option<PathBuf> { if cfg!(windows) { return Some(root.join(f)).filter(|p| p.is_file()); } let mut d = root.to_path_buf(); for part in f.split('\\') { d = std::fs::read_dir(&d).ok()?.flatten().find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(part))?.path(); } d.is_file().then_some(d) }
 pub fn find_dir(root: &Path, f: &str) -> Option<PathBuf> { if cfg!(windows) { return Some(root.join(f)).filter(|p| p.is_dir()); } let mut d = root.to_path_buf(); for part in f.split('\\') { d = std::fs::read_dir(&d).ok()?.flatten().find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(part))?.path(); } d.is_dir().then_some(d) }
 impl Store {
-    pub(crate) fn keep(&self, f: &str) -> PathBuf { self.dir.join("NPC Studio").join("originals").join(os(f)) }
+    /// The folder for everything that is not part of the mod itself.
+    pub fn own(&self) -> PathBuf { if self.side.as_os_str().is_empty() { self.dir.join("NPC Studio") } else { self.side.clone() } }
+    pub(crate) fn keep(&self, f: &str) -> PathBuf { self.own().join("originals").join(os(f)) }
     /// The file as it was before we first replaced it.
-    pub fn original(&self, g: &Game, k: Key, f: &str) -> Option<Vec<u8>> { if self.dir.as_os_str().is_empty() { return None; } if self.on_new(k) { return self.beneath(&g.vfs, f).map(|x| x.0); } std::fs::read(self.keep(f)).ok() }
+    pub fn original(&self, g: &Game, k: Key, f: &str) -> Option<Vec<u8>> { if self.dir.as_os_str().is_empty() { return None; } if self.on_new(k) { return self.beneath(&g.vfs, f).map(|x| x.0); } self.kept(f) }
+    /// The same, whoever it belongs to.
+    pub(crate) fn kept(&self, f: &str) -> Option<Vec<u8>> { std::fs::read(real(&self.keep(f), self.notes())?).ok() }
     /// Is this file in one of the mod folders below ours?
-    pub fn in_mod(&self, f: &str) -> bool { self.below.iter().any(|r| find(r, f).is_some()) }
+    pub fn in_mod(&self, f: &str) -> bool { if self.others.is_some() { return !self.under(f).is_empty(); } self.below.iter().any(|r| find(r, f).is_some()) }
     fn on_new(&self, k: Key) -> bool { self.stale.read().unwrap().get(&k).is_some_and(|s| s.on_new) }
     pub fn outdated(&self, k: Key) -> Option<Stale> { self.stale.read().unwrap().get(&k).cloned() }
     pub fn to_repair(&self) -> Vec<Key> { self.stale.read().unwrap().iter().filter(|s| s.1.why == Why::Repair).map(|s| *s.0).collect() }
     /// What the game would use if our mod were not there, and where it comes from.
     pub(crate) fn beneath(&self, vfs: &Vfs, f: &str) -> Option<(Vec<u8>, String)> {
-        let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.below.iter().find_map(|r| find(r, f).and_then(|p| std::fs::read(p).ok()).map(|b| (b, name(r)))).or_else(|| vfs.archives.iter().rev().find_map(|a| a.read(f).map(|b| (b, a.path.file_stem().map(|n| n.to_string_lossy().trim_end_matches(" - Textures").to_string()).unwrap_or_default()))))
+        let notes = self.notes(); if let Some(r) = self.alone().then(|| self.loose_below(vfs, f)).flatten() { return std::fs::read(r).ok().map(|b| (b, self.label(Path::new("")))); }
+        self.under(f).iter().find_map(|r| vortex::find(r, f, notes).and_then(|p| std::fs::read(p).ok()).map(|b| (b, self.label(r)))).or_else(|| vfs.archives.iter().rev().find_map(|a| a.read(f).map(|b| (b, a.path.file_stem().map(|n| n.to_string_lossy().trim_end_matches(" - Textures").to_string()).unwrap_or_default()))))
     }
     /// Find people whose face was replaced by another mod after they were edited here. Their edit belongs to the older face, so record and mesh of that one are used until the user decides.
     pub fn find_stale(&self, vfs: &Vfs, db: &Db) {
@@ -74,10 +85,10 @@ impl Store {
         let swap = |b: &[u8], look: &Npc| whole && nif::parse(b).zip(race(db, look.race)).is_some_and(|(m, r)| scene::swapped(&part, &parts(db, look, &r), &m.shapes.iter().map(|s| s.name.to_ascii_lowercase()).collect()));
         for (k, look) in &self.looks(db) { if self.is_chosen(*k) { continue; } let f = facegen_paths(db, *k).0; let me = db.plugin_index(&self.plugin); let newest = db.recs[k].1.iter().rev().find(|l| Some(l.plugin) != me).copied();
             // saved with the wrong file: our face lacks the head its own data asks for, while the file below has it
-            let has = |b: &[u8], h: &str| nif::parse(b).is_some_and(|n| n.shapes.iter().any(|s| s.name.eq_ignore_ascii_case(h))); if let (Some(h), Some(loc), Ok(ours)) = (head_name(db, look), newest, std::fs::read(self.dir.join(os(&f)))) { if !has(&ours, &h) { if let Some((_, from)) = self.beneath(vfs, &f).filter(|b| has(&b.0, &h)) { out.insert(*k, Stale { loc, from, on_new: true, why: Why::Repair }); continue; } } else if swap(&ours, look) { if let Some((_, from)) = self.beneath(vfs, &f) { out.insert(*k, Stale { loc, from, on_new: true, why: Why::Repair }); continue; } } }
-            let Ok(kept) = std::fs::read(self.keep(&f)) else { continue }; let Some((now, from)) = self.beneath(vfs, &f) else { continue }; if now == kept { continue; }
+            let has = |b: &[u8], h: &str| nif::parse(b).is_some_and(|n| n.shapes.iter().any(|s| s.name.eq_ignore_ascii_case(h))); if let (Some(h), Some(loc), Ok(ours)) = (head_name(db, look), newest, real(&self.dir.join(os(&f)), self.notes()).ok_or(()).and_then(|p| std::fs::read(p).map_err(|_| ()))) { if !has(&ours, &h) { if let Some((_, from)) = self.beneath(vfs, &f).filter(|b| has(&b.0, &h)) { out.insert(*k, Stale { loc, from, on_new: true, why: Why::Repair }); continue; } } else if swap(&ours, look) { if let Some((_, from)) = self.beneath(vfs, &f) { out.insert(*k, Stale { loc, from, on_new: true, why: Why::Repair }); continue; } } }
+            let Some(kept) = self.kept(&f) else { continue }; let Some((now, from)) = self.beneath(vfs, &f) else { continue }; if now == kept { continue; }
             // a file straight in the game folder cannot be told apart from ours inside MO2: only trust a copy whose origin is known
-            if !self.below.iter().any(|r| find(r, &f).is_some()) && !vfs.archives.iter().any(|a| a.read(&f).is_some_and(|b| b == kept)) { continue; }
+            if !self.in_mod(&f) && !vfs.archives.iter().any(|a| a.read(&f).is_some_and(|b| b == kept)) { continue; }
             let Some(m) = nif::parse(&kept) else { continue }; let worn: std::collections::BTreeSet<String> = m.shapes.iter().map(|s| s.name.to_ascii_lowercase()).collect(); let me = db.plugin_index(&self.plugin); let mut best: Option<(f32, Loc)> = None;
             for l in db.recs[k].1.iter().rev().filter(|l| Some(l.plugin) != me) { let n = npc_from(db, *k, *l); let Some(r) = race(db, n.race) else { continue }; let has: std::collections::BTreeSet<String> = parts(db, &n, &r).iter().filter(|p| !p.model.is_empty() && p.model != "meshes\\").map(|p| p.edid.to_ascii_lowercase()).collect(); let fit = worn.intersection(&has).count() as f32 / worn.union(&has).count().max(1) as f32; if best.is_none_or(|b| fit > b.0) { best = Some((fit, *l)); } }
             // the mod of the older face is gone: no data fits that file any more, so only the face that is there now can be the ground
@@ -153,7 +164,9 @@ fn one(g: &Game, c: &Cache, st: &Store, aside: &Aside, k: Key, n: &mut Npc, had:
     // keep what is there now, the first time only
     if let Some(p) = pick.as_ref().filter(|_| st.pick_moved(k)) { for f in [&mp, &tp] { if there(f) { if *f == mp || !p.is_face() { a.keeps.push((f.clone(), Data::Chosen(p.clone()))); } } else { a.lose.push(f.clone()); } } } else if st.on_new(k) { for f in [&mp, &tp] { if let Some(b) = st.original(g, k, f) { a.keeps.push((f.clone(), aside.data(b))); } } } else if !had { for f in [&mp, &tp] { if st.original(g, k, f).is_none() { if let Some(b) = g.vfs.read(f) { a.keeps.push((f.clone(), aside.data(b))); } } } }
     // a chosen face always brings its own skin: the one in the load order can be another mod's
-    let own = face.filter(|_| !skin && there(&tp)); let paint = own.is_none() && (skin || !o.exported || face.is_some());
+    // Vortex installed our mod again, and the skin that came with a chosen face was only there: the mod it is from has it too
+    let again = face.filter(|p| st.vortex.is_some() && !skin && matches!(p.base, crate::chosen::Base::Kept(_)) && !there(&tp)).and_then(|p| crate::faces::versions(g, st, k).into_iter().find(|v| v.from == p.from)).map(|v| crate::chosen::Pick::new(db, v)).filter(|p| st.chosen_file(g, p, &tp).is_some());
+    let own = again.as_ref().or(face.filter(|_| !skin && there(&tp))); let paint = own.is_none() && (skin || !o.exported || face.is_some());
     if let Some(p) = face { if own.is_some() { a.lose.push(tp.clone()); } else if there(&tp) && (st.pick_moved(k) || !st.keep(&tp).is_file()) { a.keeps.push((tp.clone(), Data::Chosen(p.clone()))); } }
     a.files.push((mp, match face.filter(|_| !paint && same_look(&o.npc, n)) { Some(p) => Data::Chosen(p.clone()), None => aside.data(mesh(g, &o, &h, paint.then_some(tp.as_str()))?) }));
     if let Some(p) = own { a.files.push((tp, Data::Chosen(p.clone()))); } else if paint {
@@ -165,8 +178,9 @@ fn one(g: &Game, c: &Cache, st: &Store, aside: &Aside, k: Key, n: &mut Npc, had:
 }
 /// `edits` replaces or adds looks; anyone whose look equals their original is taken out of the mod. Someone who can't be saved stays as they were and does not hold up the others.
 pub fn save(g: &Game, c: &Cache, st: &Store, saved: &HashMap<Key, Npc>, edits: &HashMap<Key, Npc>, step: &(dyn Fn(usize, usize) + Sync)) -> Result<Report, String> {
-    let db = &g.db; let disk = st.on_disk()?; let mut all = edits.clone(); for k in st.moved() { if let Some(n) = scene::base_npc(db, st, k).filter(|_| !all.contains_key(&k)) { all.insert(k, n); } } let mut edits = all; // a choice of face is saved even if nobody listed it
-    let aside = Aside::new(); let mut warnings = vec![]; let first = !st.dir.join(&st.plugin).exists(); let done = std::sync::atomic::AtomicUsize::new(0); let total = edits.len(); step(0, total);
+    let db = &g.db; let disk = st.on_disk()?; let mut all = edits.clone(); for k in st.moved() { if let Some(n) = scene::base_npc(db, st, k).filter(|_| !all.contains_key(&k)) { all.insert(k, n); } } if st.vortex.is_some() { let v: Vec<(&Key, &Npc)> = saved.iter().collect(); let f: Vec<_> = v.iter().map(|x| facegen_paths(db, *x.0)).collect(); for ((k, n), _) in v.into_iter().zip(st.gone(&f)).filter(|x| x.1) { all.entry(*k).or_insert_with(|| n.clone()); } } // whoever lost their face files gets them again
+    let mut edits = all; // a choice of face is saved even if nobody listed it
+    let aside = Aside::new(); let mut warnings = vec![]; let first = !st.real(&st.dir.join(&st.plugin)).exists(); let done = std::sync::atomic::AtomicUsize::new(0); let total = edits.len(); step(0, total);
     // what our plugin says about everyone now. People who need a switched-off mod can't be read in full, so their records are taken over as they are
     let mut lost = espw::Lost::default(); let old: Vec<espw::Rec> = disk.as_deref().and_then(espw::read).map(|o| o.recs(db, &mut lost)).unwrap_or_default(); let (mut as_is, mut strangers): (HashMap<Key, espw::Rec>, Vec<espw::Rec>) = Default::default(); let mut left: Vec<(String, u32)> = vec![];
     for r in old { match lost.name(r.key) { None => { as_is.insert(r.key, r); } Some(p) if st.safe.is_without(p) => left.push((p.into(), r.key.id)), Some(_) => strangers.push(r) } }
@@ -195,6 +209,13 @@ pub fn save(g: &Game, c: &Cache, st: &Store, saved: &HashMap<Key, Npc>, edits: &
     for a in good.values() { for (f, d) in &a.keeps { plan.push(put(st.keep(f), f, d)); } }
     for a in good.values() { for (f, d) in &a.files { plan.push(put(st.dir.join(os(f)), f, d)); } }
     for k in good.keys().filter(|k| st.pick_moved(**k)) { let p = st.look_file(&facegen_paths(db, *k).0); plan.push((p, match st.pick(*k).as_ref().and_then(|p| p.look()) { Some(n) => { let s = crate::chosen::write_look(db, n); safe::Do::Write(Box::new(move || Ok(s.clone().into_bytes().into()))) } None => safe::Do::Remove })); }
+    if let Some((p, s)) = st.below_list(db, &looks) { plan.push((p, safe::Do::Write(Box::new(move || Ok(s.clone().into_bytes().into()))))); }
+    if st.vortex.is_some() { // the copies for bad days belong to the save: an old one beside an empty mod would bring back people who were taken out
+        plan.push((st.good(&st.plugin), safe::Do::Write(Box::new(move || Ok(raw.into()))))); if let Some((_, s)) = st.list(db, &looks, &refused) { plan.push((st.good(crate::chosen::FILE), safe::Do::Write(Box::new(move || Ok(s.clone().into_bytes().into()))))); }
+        let (was, off) = (st.skins(), strangers.iter().filter_map(|r| Some(crate::face::facegen_names(lost.name(r.key)?, r.key.id).1)).collect::<Vec<_>>()); let there = |t: &String| was.contains(t) || st.real(&st.dir.join(os(t))).is_file();
+        let mut v: Vec<String> = looks.keys().filter_map(|k| { let t = facegen_paths(db, *k).1; match good.get(k) { Some(a) => a.files.iter().any(|f| f.0 == t), None => there(&t) }.then_some(t) }).chain(off.into_iter().filter(there)).collect(); v.sort();
+        let s = format!("# The skins NPC Studio made for your mod. It uses this list to see whether one is gone.\r\n{}", v.iter().map(|t| format!("{t}\r\n")).collect::<String>()); plan.push((st.own().join(SKINS), safe::Do::Write(Box::new(move || Ok(s.clone().into_bytes().into())))));
+    }
     if let Some((p, s)) = st.list(db, &looks, &refused) { plan.push((p, safe::Do::Write(Box::new(move || Ok(s.clone().into_bytes().into()))))); }
     plan.push((st.dir.join(&st.plugin), safe::Do::Write(Box::new(move || Ok(raw.into())))));
     for a in good.values() { for f in &a.drop { plan.push((st.dir.join(os(f)), safe::Do::Withdraw(Some(st.keep(f))))); } }
@@ -208,9 +229,9 @@ pub fn save(g: &Game, c: &Cache, st: &Store, saved: &HashMap<Key, Npc>, edits: &
 }
 /// Read the saved mod back from disk: the plugin and every face. Returns the plugins it needs, and those it needs that are not switched on.
 pub fn verify(g: &Game, st: &Store, looks: &HashMap<Key, Npc>) -> Result<(Vec<String>, Vec<String>), String> {
-    let p = st.dir.join(&st.plugin); let raw = std::fs::read(&p).map_err(|e| format!("{} could not be opened: {e}.", p.display()))?; if espw::read(&raw).is_none() { return Err(format!("{} is damaged.", p.display())); } let r = read_back(&g.db, st, &raw, looks, None).map_err(|(k, e)| match k.and_then(|k| looks.get(&k)) { Some(n) => format!("{}: {e}.", who(n)), None => format!("{e}.") })?;
+    let p = st.real(&st.dir.join(&st.plugin)); let raw = std::fs::read(&p).map_err(|e| format!("{} could not be opened: {e}.", p.display()))?; if espw::read(&raw).is_none() { return Err(format!("{} is damaged.", p.display())); } let r = read_back(&g.db, st, &raw, looks, None).map_err(|(k, e)| match k.and_then(|k| looks.get(&k)) { Some(n) => format!("{}: {e}.", who(n)), None => format!("{e}.") })?;
     use rayon::prelude::*;
-    looks.par_iter().try_for_each(|(k, n)| { let who = who(n); let f = st.dir.join(os(&facegen_paths(&g.db, *k).0)); std::fs::read(&f).ok().and_then(|b| nif::parse(&b)).filter(|m| !m.shapes.is_empty()).ok_or(format!("the face file of {who} is missing or damaged.")).and_then(|m| match head_name(&g.db, n) { Some(h) if !m.shapes.iter().any(|s| s.name.eq_ignore_ascii_case(&h)) => Err(format!("the face file and the plugin don't match for {who}, so the face would be missing in game.")), _ if r.1.is_empty() && race(&g.db, n.race).is_some_and(|r| scene::swapped(&|f| g.parts_by_name.get(f).and_then(|k| head_part(&g.db, *k)), &parts(&g.db, n, &r), &m.shapes.iter().map(|s| s.name.to_ascii_lowercase()).collect())) => Err(format!("the face file and the plugin don't match for {who}, so hair, eyes or brows would be missing in game.")), _ => Ok(()) }) })?; Ok(r)
+    looks.par_iter().try_for_each(|(k, n)| { let who = who(n); let f = st.real(&st.dir.join(os(&facegen_paths(&g.db, *k).0))); std::fs::read(&f).ok().and_then(|b| nif::parse(&b)).filter(|m| !m.shapes.is_empty()).ok_or(format!("the face file of {who} is missing or damaged.")).and_then(|m| match head_name(&g.db, n) { Some(h) if !m.shapes.iter().any(|s| s.name.eq_ignore_ascii_case(&h)) => Err(format!("the face file and the plugin don't match for {who}, so the face would be missing in game.")), _ if r.1.is_empty() && race(&g.db, n.race).is_some_and(|r| scene::swapped(&|f| g.parts_by_name.get(f).and_then(|k| head_part(&g.db, *k)), &parts(&g.db, n, &r), &m.shapes.iter().map(|s| s.name.to_ascii_lowercase()).collect())) => Err(format!("the face file and the plugin don't match for {who}, so hair, eyes or brows would be missing in game.")), _ => Ok(()) }) })?; Ok(r)
 }
 /// Everything about a person that is not their look, compared between our plugin and the record it should come from. None: one of them can't be read in full.
 fn same_rest(db: &Db, st: &Store, d: &Db, me: u16, k: Key) -> Option<bool> {
@@ -223,8 +244,16 @@ pub fn behind(g: &Game, st: &Store) -> Vec<Key> {
 }
 /// How many of these people have their saved face hidden by another mod's file.
 pub fn covered(g: &Game, st: &Store, keys: &[Key]) -> usize {
+    if st.vortex.is_some() { return 0; } // Vortex's own list tells, see standing.rs
     use rayon::prelude::*;
     keys.par_iter().filter(|k| { let (a, b) = facegen_paths(&g.db, **k); [a, b].iter().any(|f| std::fs::read(st.dir.join(os(f))).is_ok_and(|ours| g.vfs.read(f).is_some_and(|seen| seen != ours))) }).count()
+}
+/// Skins only belong to some people, so the ones we made are listed beside the originals. That tells when one of them is gone.
+const SKINS: &str = "skins.txt";
+impl Store {
+    fn skins(&self) -> std::collections::BTreeSet<String> { std::fs::read_to_string(self.own().join(SKINS)).unwrap_or_default().lines().filter(|l| !l.starts_with('#')).map(|l| l.to_string()).collect() }
+    /// Which of these faces and skins are gone from our mod, for example after Vortex installed it again.
+    pub fn gone(&self, faces: &[(String, String)]) -> Vec<bool> { let l = self.skins(); let there = |f: &str| self.real(&self.dir.join(os(f))).is_file(); faces.iter().map(|(m, t)| !there(m) || l.contains(t) && !there(t)).collect() }
 }
 /// Someone in particular, or the whole plugin, and what is wrong.
 type Wrong = (Option<Key>, String);

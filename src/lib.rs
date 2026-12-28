@@ -6,8 +6,11 @@ pub mod esp;
 pub mod espw;
 pub mod face;
 pub mod faces;
+pub mod hairs;
 pub mod home;
 pub mod likes;
+pub mod links;
+pub mod moving;
 pub mod nif;
 pub mod nifw;
 pub mod places;
@@ -15,12 +18,16 @@ pub mod preset;
 pub mod render;
 pub mod save;
 pub mod scene;
+pub mod settings;
 pub mod setup;
 pub mod shades;
 pub mod skypatch;
+pub mod spot;
+pub mod standing;
 pub mod suggest;
 pub mod tri;
 pub mod vfs;
+pub mod vortex;
 
 /// Little-endian cursor that returns None instead of panicking on short data.
 pub struct Rd<'a> { pub d: &'a [u8], pub p: usize }

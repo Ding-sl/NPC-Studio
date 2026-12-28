@@ -1,6 +1,6 @@
 [package]
 name = "npcstudio"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 build = "build.rs"
 description = "Browse, preview and edit Skyrim SE NPC faces outside the game"
@@ -29,7 +29,8 @@ bytemuck = "1"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
-windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_Globalization", "Win32_UI_Shell", "Win32_System_Com"] }
+windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_Globalization", "Win32_UI_Shell", "Win32_System_Com", "Win32_Storage_FileSystem"] }
+rfd = { version = "0.18.0", default-features = false }
 
 [build-dependencies]
 winresource = "0.1"

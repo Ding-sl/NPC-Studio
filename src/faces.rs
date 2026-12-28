@@ -1,6 +1,6 @@
 //! Every face a person could have: one for each mod that ships a face file for them, together with the plugin data that belongs to it.
 use crate::{esp::*, face::*, nif, save::{tidy, Store}, setup::Game};
-use std::{collections::{BTreeSet, HashMap}, path::{Path, PathBuf}};
+use std::{collections::{BTreeSet, HashMap}, path::PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source { /// a mod folder
@@ -20,11 +20,10 @@ pub struct Version { /// the mod in words: its folder in MO2, or the archive's n
 /// Pieces a record asks for, by name.
 pub fn asked(db: &Db, n: &Npc) -> Option<BTreeSet<String>> { let r = race(db, n.race)?; Some(parts(db, n, &r).iter().filter(|p| !p.model.is_empty() && p.model != "meshes\\").map(|p| p.edid.to_ascii_lowercase()).collect()) }
 fn worn(n: &nif::Nif) -> BTreeSet<String> { n.shapes.iter().filter(|s| !s.hidden).map(|s| s.name.to_ascii_lowercase()).collect() }
-fn name(p: &Path) -> String { p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }
 impl Source {
-    pub fn read(&self, g: &Game, f: &str) -> Option<Vec<u8>> { match self { Source::Folder(r) => crate::save::find(r, f).and_then(|p| std::fs::read(p).ok()), Source::Archive(i) => g.vfs.archives.get(*i)?.read(f), Source::Made(m) => Some(if f.starts_with("textures") { m.skin.clone() } else { m.mesh.clone() }) } }
+    pub fn read(&self, g: &Game, f: &str) -> Option<Vec<u8>> { match self { Source::Folder(r) => crate::vortex::find(r, f, g.vfs.notes).and_then(|p| std::fs::read(p).ok()), Source::Archive(i) => g.vfs.archives.get(*i)?.read(f), Source::Made(m) => Some(if f.starts_with("textures") { m.skin.clone() } else { m.mesh.clone() }) } }
     /// Does a plugin come with this mod?
-    fn holds(&self, g: &Game, plugin: &str) -> bool { match self { Source::Folder(r) => crate::save::find(r, plugin).is_some(), Source::Archive(i) => g.vfs.archives.get(*i).and_then(|a| a.path.file_stem()).is_some_and(|s| { let s = s.to_string_lossy().to_ascii_lowercase(); plugin.to_ascii_lowercase().rsplit_once('.').is_some_and(|p| p.0 == s) }), Source::Made(_) => false } }
+    fn holds(&self, g: &Game, plugin: &str) -> bool { match self { Source::Folder(r) => crate::vortex::find(r, plugin, g.vfs.notes).is_some(), Source::Archive(i) => g.vfs.archives.get(*i).and_then(|a| a.path.file_stem()).is_some_and(|s| { let s = s.to_string_lossy().to_ascii_lowercase(); plugin.to_ascii_lowercase().rsplit_once('.').is_some_and(|p| p.0 == s) }), Source::Made(_) => false } }
 }
 pub(crate) fn stem(v: &crate::vfs::Vfs, i: usize) -> String { let n = v.archives[i].path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(); if n.to_ascii_lowercase().starts_with("skyrim - ") { "Skyrim".into() } else { n.strip_suffix(" - Textures").map(|s| s.to_string()).unwrap_or(n) } }
 impl Version {
@@ -32,7 +31,7 @@ impl Version {
     pub fn skin(&self, g: &Game, st: &Store, f: &str) -> Option<Vec<u8>> { if matches!(self.source, Source::Made(_)) { return self.source.read(g, f); } if self.top { return st.beneath(&g.vfs, f).map(|x| x.0); } skin_of(g, st, &self.source, f) }
 }
 fn skin_of(g: &Game, st: &Store, s: &Source, f: &str) -> Option<Vec<u8>> {
-    let n = g.vfs.archives.len(); let all = st.below.iter().map(|r| Source::Folder(r.clone())).chain((0..n).rev().map(Source::Archive));
+    let n = g.vfs.archives.len(); if let (Some(o), Source::Folder(me)) = (&st.others, s) { return o.with(me, f).find_map(|r| Source::Folder(r).read(g, f)).or_else(|| g.vfs.archives.iter().rev().find_map(|a| a.read(f))); } let all = st.below.iter().map(|r| Source::Folder(r.clone())).chain((0..n).rev().map(Source::Archive));
     if let Source::Archive(i) = s { let me = stem(&g.vfs, *i); if let Some(b) = (0..n).rev().filter(|j| stem(&g.vfs, *j) == me).find_map(|j| g.vfs.archives[j].read(f)) { return Some(b); } }
     all.skip_while(|x| x != s).find_map(|s| s.read(g, f))
 }
@@ -49,9 +48,9 @@ fn complete(g: &Game, n: &mut Npc, has: &BTreeSet<String>) {
 pub fn versions(g: &Game, st: &Store, k: Key) -> Vec<Version> {
     let db = &g.db; let (f, skin) = facegen_paths(db, k); let me = db.plugin_index(&st.plugin); let Some(r) = db.recs.get(&k).filter(|r| &r.0 == b"NPC_") else { return vec![] }; if !known(g, st, &f) { return vec![]; }
     let recs: Vec<(Loc, Npc, BTreeSet<String>)> = r.1.iter().rev().filter(|l| Some(l.plugin) != me).filter_map(|l| { let n = npc_from(db, k, *l); let a = asked(db, &n)?; Some((*l, n, a)) }).collect(); let Some(now) = recs.first().map(|r| r.1.female) else { return vec![] };
-    let mut out: Vec<(Version, Vec<u8>, nif::Nif)> = vec![]; let mut first = true; let all = st.below.iter().map(|r| Source::Folder(r.clone())).chain((0..g.vfs.archives.len()).rev().map(Source::Archive));
+    let mut out: Vec<(Version, Vec<u8>, nif::Nif)> = vec![]; let mut first = true; let mut all: Vec<Source> = st.under(&f).iter().map(|r| Source::Folder(r.clone())).chain((0..g.vfs.archives.len()).rev().map(Source::Archive)).collect(); if st.alone() { all = the_one(g, st, &f); }
     for s in all {
-        let Some(b) = s.read(g, &f) else { continue }; let top = std::mem::take(&mut first); let from = match &s { Source::Folder(r) => name(r), Source::Archive(i) => stem(&g.vfs, *i), Source::Made(_) => continue };
+        let Some(b) = s.read(g, &f) else { continue }; let top = std::mem::take(&mut first); let from = match &s { Source::Folder(r) => st.label(r), Source::Archive(i) => stem(&g.vfs, *i), Source::Made(_) => continue };
         if let Some(v) = out.iter_mut().find(|v| v.1 == b && alike(&v.0.skin(g, st, &skin).unwrap_or_default(), &skin_of(g, st, &s, &skin).unwrap_or_default())) { v.0.also.push(from); continue; }
         let Some(m) = nif::parse(&b).filter(|m| m.shapes.iter().any(|s| !s.hidden && !s.pos.is_empty())) else { continue }; if !top && crate::nifw::Doc::parse(&b).is_none() { continue; } let has = worn(&m);
         let official = matches!(s, Source::Archive(_)) && (from == "Skyrim" || ["esm", "esl", "esp"].iter().any(|e| g.official(&format!("{from}.{e}"))));
@@ -66,12 +65,15 @@ pub fn versions(g: &Game, st: &Store, k: Key) -> Vec<Version> {
     }
     out.into_iter().map(|v| v.0).collect()
 }
+/// Nobody knows the mods: only the face that is in the game without ours.
+fn the_one(g: &Game, st: &Store, f: &str) -> Vec<Source> { match st.loose_below(&g.vfs, f).and(g.vfs.folder()) { Some(d) => vec![Source::Folder(d)], None => (0..g.vfs.archives.len()).rev().find(|i| g.vfs.archives[*i].files.contains_key(f)).map(Source::Archive).into_iter().collect() } }
 /// Can we tell where this face comes from? Not when it lies loose in the game's own folder.
-fn known(g: &Game, st: &Store, f: &str) -> bool { st.own_folder && (g.vfs.loose(f).is_none() || st.in_mod(f) || crate::save::find(&st.dir, f).is_some()) }
+fn known(g: &Game, st: &Store, f: &str) -> bool { st.own_folder && (st.alone() || g.vfs.loose(f).is_none() || st.in_mod(f) || crate::vortex::find(&st.dir, f, g.vfs.notes).is_some()) }
 /// Which mods have a face file for each person, the first one wins; "Skyrim" stands for the game and its official content. Only looks at names, so it is quick.
 pub fn counts(g: &Game, st: &Store) -> HashMap<Key, Vec<String>> {
-    if !st.own_folder { return HashMap::new(); } let db = &g.db; let mut at: HashMap<String, Key> = HashMap::new(); for k in db.all(b"NPC_") { at.insert(facegen_paths(db, k).0, k); } let mut out: HashMap<Key, Vec<String>> = HashMap::new(); const DIR: &str = "meshes\\actors\\character\\facegendata\\facegeom";
-    for r in &st.below { let Some(d) = crate::save::find_dir(r, DIR) else { continue }; for p in std::fs::read_dir(d).into_iter().flatten().flatten() { let p1 = p.file_name().to_string_lossy().to_ascii_lowercase(); for f in std::fs::read_dir(p.path()).into_iter().flatten().flatten() { if let Some(k) = at.get(&format!("{DIR}\\{p1}\\{}", f.file_name().to_string_lossy().to_ascii_lowercase())) { out.entry(*k).or_default().push(name(r)); } } } }
+    if !st.own_folder || st.alone() { return HashMap::new(); } let db = &g.db; let mut at: HashMap<String, Key> = HashMap::new(); for k in db.all(b"NPC_") { at.insert(facegen_paths(db, k).0, k); } let mut out: HashMap<Key, Vec<String>> = HashMap::new(); const DIR: &str = "meshes\\actors\\character\\facegendata\\facegeom";
+    if let Some(o) = &st.others { for f in o.files().filter(|f| f.starts_with(DIR)) { if let Some(k) = at.get(f) { out.insert(*k, st.under(f).iter().map(|r| st.label(r)).collect()); } } }
+    for r in st.below.iter().filter(|_| st.others.is_none()) { let Some(d) = crate::save::find_dir(r, DIR) else { continue }; for p in std::fs::read_dir(d).into_iter().flatten().flatten() { let p1 = p.file_name().to_string_lossy().to_ascii_lowercase(); for f in std::fs::read_dir(p.path()).into_iter().flatten().flatten() { if let Some(k) = at.get(&format!("{DIR}\\{p1}\\{}", f.file_name().to_string_lossy().to_ascii_lowercase())) { out.entry(*k).or_default().push(st.label(r)); } } } }
     for a in g.vfs.archives.iter().rev() { let n = a.path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(); let n = if n.to_ascii_lowercase().starts_with("skyrim - ") || ["esm", "esl", "esp"].iter().any(|e| g.official(&format!("{n}.{e}"))) { "Skyrim".to_string() } else { n }; for f in a.files.keys().filter(|f| f.starts_with(DIR)) { if let Some(k) = at.get(f) { { let v = out.entry(*k).or_default(); if !v.contains(&n) { v.push(n.clone()); } } } } }
     out
 }

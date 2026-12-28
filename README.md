@@ -6,13 +6,14 @@ Restyle Skyrim SE's people without starting the game.
 
 ![NPC Studio with Lydia open](docs/npc-studio.jpg)
 
-NPC Studio is a Windows program that you run from Mod Organizer 2. Pick anyone in your load order, see their face in 3D, and change it. Your changes are saved as a mod of their own, `NPC Studio Output`, with one ESL-flagged plugin, `NPC Studio.esp`. Your other mods are not changed.
+NPC Studio is a Windows program that works with Mod Organizer 2 and Vortex. Pick anyone in your load order, see their face in 3D, and change it. Your changes are saved as a mod of their own, `NPC Studio Output`, with one ESL-flagged plugin, `NPC Studio.esp`. Your other mods are not changed.
 
 ## What it does
 - **Edit faces:** hair, beards, eyebrows, eyes, scars, war paint, dirt, skin tone, makeup and face shape, with previews on the person.
 - **Choose between replacers:** see every face your mods have for someone side by side, and use the one you click.
 - **RaceMenu presets:** put a preset on any NPC it fits.
 - **Restyle a group:** get suggestions for a whole town, hold or mod, and approve them person by person.
+- **Filter the list:** by the base game, mods, locations or hairstyles.
 - **Fix mismatched faces:** find replacer faces that another plugin partly hides, and repair them.
 
 | Choose a face | Restyle a group |
@@ -21,10 +22,22 @@ NPC Studio is a Windows program that you run from Mod Organizer 2. Pick anyone i
 
 ## Install
 1. Download NPC Studio from [Nexus Mods](https://www.nexusmods.com/skyrimspecialedition/mods/205970) and extract it to a folder of its own. It is a program, not a mod.
-2. Add `NPC Studio.exe` to Mod Organizer 2's executables and run it from there.
-3. After the first save, press F5 in MO2, tick `NPC Studio Output` and `NPC Studio.esp`, and keep `NPC Studio.esp` at the bottom of the plugin list.
+2. Follow the steps for your mod manager.
 
-NPC Studio needs Skyrim Special Edition or Anniversary Edition and a graphics driver with OpenGL 3.3. It is tested with Mod Organizer 2 and the Steam version of the game. A user has also confirmed that it works with Vortex when added as a tool. Without MO2 it saves into Skyrim's Data folder, and finding mismatched faces only works with MO2. The GOG, Epic and Microsoft versions have not been tried on a real installation yet.
+**Mod Organizer 2**
+1. Add `NPC Studio.exe` to the executables and run it from there.
+2. After the first save, press F5 in MO2, tick `NPC Studio Output` and `NPC Studio.esp`, and keep `NPC Studio.esp` at the bottom of the plugin list.
+
+**Vortex**
+1. Open Vortex, start `NPC Studio.exe` and press **Start NPC Studio**. A mod called `NPC Studio Output` is added to Vortex, and your changes are saved there.
+2. After a save, deploy in Vortex and check that `NPC Studio.esp` is enabled on the Plugins page.
+3. If Vortex asks about a file conflict with another NPC mod, let `NPC Studio Output` load after it.
+
+Without a mod manager, NPC Studio saves into the game's Data folder or a folder you pick.
+
+If you used 1.0.0 with Vortex, open Vortex before you start 1.1.0. The faces you saved move out of the Data folder and into the new mod, and the files they replaced are put back.
+
+NPC Studio needs Skyrim Special Edition or Anniversary Edition and a graphics driver with OpenGL 3.3. It is made for Mod Organizer 2 and Vortex, and for the Steam version of the game.
 
 If something goes wrong, open an issue with the person's name, the mod their face comes from, and `NPC Studio log.txt`, which is next to the program. The log can contain folder names from your PC, so look through it first.
 
@@ -40,11 +53,14 @@ cargo build --release --bin npcstudio
 - `--game <game folder> --instance <MO2 instance> --profile <name>` opens a profile without MO2.
 - `--open <editor id>`, `--search <text>`, `--home <plugin>` set the starting view.
 - `--output <folder>` saves somewhere else.
+- `--start` skips the start page.
 
 ## Source layout
 - `src/bsa.rs, esp.rs, nif.rs, tri.rs, dds.rs` - readers for Skyrim's files
 - `src/vfs.rs, setup.rs` - load order, archives, loose files (through MO2, or straight from an MO2 profile)
-- `src/home.rs, start.rs, letters.rs` - finding the game and MO2 on any PC, the start page without MO2, letters of other languages
+- `src/home.rs, start.rs, letters.rs` - finding the game and MO2 on any PC, which mod manager is used, letters of other languages
+- `src/spot.rs, settings.rs, moving.rs, welcome.rs, give.rs` - without MO2: where to save (a mod in Vortex, a picked folder, or Data), what is remembered about it, taking edits of 1.0.0 out of Data, the start page, handing our mod to Vortex
+- `src/vortex.rs, below.rs, links.rs, standing.rs` - Vortex's list of deployed files, the faces of every mod in its staging folder, saving without changing files that other mods share, and whether the saved faces are in the game
 - `src/face.rs` - NPC records, head parts, face morphs, skin tint layers
 - `src/scene.rs` - one head: exported or rebuilt, with edits applied as differences
 - `src/save.rs, safe.rs, espw.rs, nifw.rs, bc7.rs` - saving: plugin, face mesh and skin texture writers, with read-back checks; `safe.rs` keeps the files on disk whole (all or nothing, a good copy, one program at a time)
@@ -52,7 +68,7 @@ cargo build --release --bin npcstudio
 - `src/faces.rs, chosen.rs` - every face the installed mods have for a person, and the one chosen for them (`NPC Studio/chosen faces.txt`)
 - `src/preset.rs, shelf.rs` - RaceMenu presets (`.jslot`): finding them, making a face from one, and the list in the window (`--presets 1` opens it for a test)
 - `src/render.rs` - OpenGL 3.3 renderer
-- `src/main.rs, ui.rs, finish.rs` - the program window; `finish.rs` has saving, the bar on top and the finish screen; `walk.rs` next and previous person; `choose.rs` all faces of a person side by side (`--faces 1` opens it for a test); `group.rs` new looks for a whole group; `notices.rs` warnings (`--warn order,misfits,fix,newer` shows them for a test)
+- `src/main.rs, ui.rs, finish.rs` - the program window; `finish.rs` has saving, the bar on top and the finish screen; `homes.rs` the filter above the people (`hairs.rs`: everyone's hair); `walk.rs` next and previous person; `choose.rs` all faces of a person side by side (`--faces 1` opens it for a test); `group.rs` new looks for a whole group; `notices.rs` warnings (`--warn order,misfits,fix,newer` shows them for a test)
 - `src/reset.rs` - everyone back to how the mods made them
 - `src/suggest.rs` - suggests looks for a whole group: measures every hair, beard and brow, keeps to what suits the person, spreads the styles, lends faces to people nobody worked on
 - `src/shades.rs, likes.rs, picks.rs` - names and order of the hair colors, the favorites file (`NPC Studio favorites.txt` beside the program), and both in the window
