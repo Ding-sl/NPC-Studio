@@ -20,7 +20,7 @@ NPC Studio is a Windows program that you run from Mod Organizer 2. Pick anyone i
 | ![Three faces for Jenassa](docs/choose-a-face.jpg) | ![New looks for Grand Solitude](docs/restyle-a-group.jpg) |
 
 ## Install
-1. Extract the download to a folder of its own. It is a program, not a mod.
+1. Download NPC Studio from [Nexus Mods](https://www.nexusmods.com/skyrimspecialedition/mods/205970) and extract it to a folder of its own. It is a program, not a mod.
 2. Add `NPC Studio.exe` to Mod Organizer 2's executables and run it from there.
 3. After the first save, press F5 in MO2, tick `NPC Studio Output` and `NPC Studio.esp`, and keep `NPC Studio.esp` at the bottom of the plugin list.
 
