@@ -6,7 +6,7 @@ name: Build
 
 on:
   push:
-    branches: [main, github-build]
+    branches: [main]
     paths: [".github/workflows/build.yml", "src/**", "assets/**", "build.rs", "Cargo.toml", "Cargo.lock"]
   workflow_dispatch:
 
