@@ -67,9 +67,9 @@ mod tests {
     fn dir(n: &str) -> PathBuf { let d = std::env::temp_dir().join(format!("nps-settings-{n}-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap(); d }
     #[test]
     fn two_games() {
-        let d = dir("two"); let (a, b) = (d.join("one/Skyrim"), d.join("two/Skyrim")); for p in [&a, &b] { std::fs::create_dir_all(p).unwrap(); }
-        remember(&d, &a, &[(PICKED, Some("/x/my = faces [1]"))]).unwrap(); remember(&d, &b, &[(STAGING, Some("/s/größe 100% Моды")), (OURS, Some("NPC Studio Output"))]).unwrap(); remember_game(&d, Some(&b)).unwrap(); let s = Settings::read(&d);
-        assert_eq!(s.folder(&a, PICKED), Some("/x/my = faces [1]".into())); assert_eq!((s.get(&a, OURS), s.get(&b, PICKED)), (None, None)); assert_eq!(s.folder(&b, STAGING), Some("/s/größe 100% Моды".into())); assert_eq!(s.game(), Some(b.clone()));
+        let d = dir("two"); let (faces, mods) = if cfg!(windows) { ("C:\\x\\my = faces [1]", "C:\\s\\größe 100% Моды") } else { ("/x/my = faces [1]", "/s/größe 100% Моды") }; let (a, b) = (d.join("one/Skyrim"), d.join("two/Skyrim")); for p in [&a, &b] { std::fs::create_dir_all(p).unwrap(); }
+        remember(&d, &a, &[(PICKED, Some(faces))]).unwrap(); remember(&d, &b, &[(STAGING, Some(mods)), (OURS, Some("NPC Studio Output"))]).unwrap(); remember_game(&d, Some(&b)).unwrap(); let s = Settings::read(&d);
+        assert_eq!(s.folder(&a, PICKED), Some(faces.into())); assert_eq!((s.get(&a, OURS), s.get(&b, PICKED)), (None, None)); assert_eq!(s.folder(&b, STAGING), Some(mods.into())); assert_eq!(s.game(), Some(b.clone()));
         // the same folder in other words
         assert_eq!(s.get(&a.join("../Skyrim"), PICKED), s.get(&a, PICKED)); assert_ne!(short(&a), short(&b)); assert_eq!(short(&a), short(&a.join("../Skyrim")));
         remember(&d, &a.join("../Skyrim"), &[(PICKED, None)]).unwrap(); remember_game(&d, None).unwrap(); let s = Settings::read(&d); assert_eq!((s.get(&a, PICKED), s.game()), (None, None)); assert_eq!(s.get(&b, OURS).as_deref(), Some("NPC Studio Output")); assert_eq!(std::fs::read_dir(d.join("NPC Studio")).unwrap().count(), 1); let _ = std::fs::remove_dir_all(&d);

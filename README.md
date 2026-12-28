@@ -48,6 +48,12 @@ With a normal Rust install on Windows:
 cargo build --release --bin npcstudio
 ```
 
+GitHub also builds the Windows program from this source after every change. The files are at the bottom of each run's page under [Actions](https://github.com/Flob26/NPC-Studio/actions/workflows/build.yml) (you need to be signed in to GitHub). To check that a file was built there:
+
+```
+gh attestation verify "NPC Studio.exe" -R Flob26/NPC-Studio
+```
+
 ## Options
 
 - `--game <game folder> --instance <MO2 instance> --profile <name>` opens a profile without MO2.
