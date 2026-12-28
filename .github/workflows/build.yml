@@ -1,0 +1,45 @@
+# Builds NPC Studio for Windows from the source in this repository.
+# The result is under "Artifacts" on the page of each run (Actions tab).
+# To check that a download was built here:
+#   gh attestation verify "NPC Studio.exe" -R Flob26/NPC-Studio
+name: Build
+
+on:
+  push:
+    branches: [main, github-build]
+    paths: [".github/workflows/build.yml", "src/**", "assets/**", "build.rs", "Cargo.toml", "Cargo.lock"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      # Puts Microsoft's runtime into the program, so nothing else has to be installed.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+        shell: bash
+      - run: cargo test --release --locked --lib
+      - run: cargo build --release --locked --bin npcstudio
+      - name: Collect the files
+        shell: bash
+        run: |
+          mkdir out
+          cp target/release/npcstudio.exe "out/NPC Studio.exe"
+          cp LICENSE THIRD-PARTY-LICENSES.txt out/
+          (cd out && sha256sum "NPC Studio.exe") | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/attest@v4
+        with:
+          subject-path: out/NPC Studio.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NPC Studio
+          path: out/
+          if-no-files-found: error
