@@ -1,12 +1,11 @@
 # Changelog
 
 ## 1.1.0
-- Added full Vortex support, including Choose, RaceMenu presets and Fix them
-- Added an Output Path start page for use without MO2
-- Added a hairstyle filter
-- Redesigned the filter menu
-- Fixed edits overwriting other mods' files in Vortex
-- Faces saved with 1.0.0 in Vortex move over automatically
+- Added full Vortex support including Choosing Faces, RaceMenu presets, and Fixing Mismatched Faces.
+- Added an Output Path on the start page for use without MO2. MO2 users still save to the NPC Studio Output mod automatically.
+- Redesigned the filter menu and added the ability to filter by hairstyle.
+- Fixed edits overwriting other mods' files in Vortex.
+- Faces saved with 1.0.0 in Vortex move over automatically.
 
 ## 1.0.0
-- First public release
+- First public release.
