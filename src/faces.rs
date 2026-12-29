@@ -52,7 +52,7 @@ pub fn versions(g: &Game, st: &Store, k: Key) -> Vec<Version> {
     for s in all {
         let Some(b) = s.read(g, &f) else { continue }; let top = std::mem::take(&mut first); let from = match &s { Source::Folder(r) => st.label(r), Source::Archive(i) => stem(&g.vfs, *i), Source::Made(_) => continue };
         if let Some(v) = out.iter_mut().find(|v| v.1 == b && alike(&v.0.skin(g, st, &skin).unwrap_or_default(), &skin_of(g, st, &s, &skin).unwrap_or_default())) { v.0.also.push(from); continue; }
-        let Some(m) = nif::parse(&b).filter(|m| m.shapes.iter().any(|s| !s.hidden && !s.pos.is_empty())) else { continue }; if !top && crate::nifw::Doc::parse(&b).is_none() { continue; } let has = worn(&m);
+        let Some(m) = nif::parse(&b).filter(|m| m.shapes.iter().any(|s| !s.hidden && !s.pos.is_empty())) else { continue }; /* one in the old format is copied as it is */ if !top && m.bsver != 83 && crate::nifw::Doc::parse(&b).is_none() { continue; } let has = worn(&m);
         let official = matches!(s, Source::Archive(_)) && (from == "Skyrim" || ["esm", "esl", "esp"].iter().any(|e| g.official(&format!("{from}.{e}"))));
         // the record that fits best; between equals the one that comes with the same mod, then the latest
         let fit = |a: &BTreeSet<String>| a.intersection(&has).count() as f32 / a.union(&has).count().max(1) as f32; let mut best: Option<(f32, bool, usize)> = None;

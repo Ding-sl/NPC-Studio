@@ -136,3 +136,11 @@ pub fn fuzz(a: &[String], g: Game, st: &Store) {
 }
 #[cfg(unix)] fn link(a: &Path, b: &Path) { std::os::unix::fs::symlink(a, b).unwrap(); }
 #[cfg(windows)] fn link(a: &Path, b: &Path) { std::os::windows::fs::symlink_dir(a, b).unwrap(); }
+
+/// `probe oldfuzz <file>...`: like the first part of `fuzz`, with face files in the old format, which few load orders have. Needs no game.
+pub fn oldfuzz(files: &[String]) {
+    let env = |n: &str, d: usize| std::env::var(n).ok().and_then(|s| s.parse().ok()).unwrap_or(d); let seed = env("SEED", 1) as u64 * 1_000_003; watch(); let t = Instant::now(); let through = AtomicUsize::new(0);
+    let kept: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f).unwrap()).filter(|b| nif::parse(b).is_some_and(|n| n.bsver == 83)).collect(); println!("{} files", kept.len());
+    (0..env("MUCH", 1) as u64 * 10_000).into_par_iter().for_each(|i| { let mut d = Dice::new(seed + i); let b = damage(d.pick(&kept), &mut d); attempt(&format!("old {}", seed + i), || { let r = read("nif", &b); if let Some(x) = Doc::parse(&b) { through.fetch_add(1, Relaxed); let w = x.write(); nif::parse(&w); Doc::parse(&w); } r }); });
+    println!("{} converted although damaged", through.load(Relaxed)); println!("{} problems", report("old files", t));
+}

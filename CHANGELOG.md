@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.2
+- Added support for faces in the old Skyrim mesh format, such as Bijin NPCs. They now show up under Choose and can be edited.
+- Fixed faces missing from Choose without a message when another mod won.
+
 ## 1.1.1
 - Redesigned the setup for Vortex and MO2: you only set an Output Path, the folder of an empty mod.
 - Removed the automatic setup that added a mod to Vortex or MO2.

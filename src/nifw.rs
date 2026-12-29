@@ -17,7 +17,7 @@ impl Doc {
     pub fn parse(d: &[u8]) -> Option<Doc> {
         let nl = d.iter().take(80).position(|c| *c == b'\n')?; let mut r = Rd { d, p: nl + 1 };
         if r.u32()? != 0x1402_0007 { return None; } r.skip(5)?;
-        let nb = r.u32()? as usize; let bsver = r.u32()?; if bsver != 100 || nb > 1 << 20 { return None; }
+        let nb = r.u32()? as usize; let bsver = r.u32()?; if (bsver != 100 && bsver != 83) || nb > 1 << 20 { return None; }
         for _ in 0..3 { let l = r.u8()? as usize; r.skip(l)?; }
         let nt = r.u16()? as usize; let mut tn = vec![]; for _ in 0..nt { let l = r.u32()? as usize; tn.push(String::from_utf8_lossy(r.take(l)?).into_owned()); }
         let mut ty = vec![]; for _ in 0..nb { ty.push(tn.get((r.u16()? & 0x7fff) as usize)?.clone()); }
@@ -25,7 +25,7 @@ impl Doc {
         let ns = r.u32()? as usize; r.skip(4)?; let mut strings = vec![]; for _ in 0..ns { let l = r.u32()? as usize; strings.push(crate::text(r.take(l)?)); }
         let ng = r.u32()? as usize; r.skip(ng * 4)?;
         let mut blocks = vec![]; for (t, s) in ty.into_iter().zip(sz) { blocks.push((t, r.take(s)?.to_vec())); }
-        Some(Doc { strings, blocks, bsver })
+        let d = Doc { strings, blocks, bsver }; if bsver == 83 { crate::old::renew(d) } else { Some(d) }
     }
     fn s(&mut self, t: &str) -> i32 { if let Some(i) = self.strings.iter().position(|x| x == t) { return i as i32; } self.strings.push(t.into()); self.strings.len() as i32 - 1 }
     fn name(&self, b: usize) -> &str { self.blocks.get(b).and_then(|b| geti(&b.1, 0)).and_then(|i| self.strings.get(usize::try_from(i).ok()?)).map(|s| s.as_str()).unwrap_or("") }

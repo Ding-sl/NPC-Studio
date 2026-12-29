@@ -13,6 +13,7 @@ pub mod links;
 pub mod moving;
 pub mod nif;
 pub mod nifw;
+pub mod old;
 pub mod places;
 pub mod preset;
 pub mod render;
