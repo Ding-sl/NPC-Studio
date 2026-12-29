@@ -20,7 +20,7 @@ pub struct Origin { pub slot: u32, pub of: Option<String>, pub textures: Option<
 /// What there is to ask about the head on screen. Of several pieces in one place it is the one that `scene::own` names, else the biggest: some hair is marked as an extra part, and some is only in the exported face, without a record.
 pub fn asks(h: &Head) -> Vec<Ask> {
     let rank = |p: &Piece, slot: u32| match &p.part { Some(q) if q.kind == slot => (q.flags & 8 != 0) as usize, _ => 2 }; let at = |p: &Piece| p.part.as_ref().and_then(|q| h.npc.parts.iter().position(|k| *k == q.key)).unwrap_or(usize::MAX);
-    [FACE, 2, HAIR, 4, 5, 6].into_iter().filter_map(|slot| { let p = if slot == FACE { h.pieces.iter().find(|p| p.kind == Kind::Face) } else { h.pieces.iter().filter(|p| p.slot == slot && (rank(p, slot) < 2 || !p.tex[0].is_empty()) && !p.part.as_ref().is_some_and(|q| q.no_scar())).min_by_key(|p| { let r = rank(p, slot); (r, if r < 2 { at(p) } else { 0 }, std::cmp::Reverse(p.shape.pos.len())) }) }?;
+    [FACE, 2, HAIR, 4, 5, 6].into_iter().filter_map(|slot| { let p = if slot == FACE { h.pieces.iter().find(|p| p.kind == Kind::Face) } else { h.pieces.iter().filter(|p| p.slot == slot && (rank(p, slot) < 2 || !p.tex[0].is_empty()) && !p.part.as_ref().is_some_and(|q| q.no_scar())).min_by_key(|p| (rank(p, slot), at(p), std::cmp::Reverse(p.shape.pos.len()))) }?;
         let (part, model) = p.part.as_ref().map(|q| (q.key, q.model.clone())).unwrap_or((crate::esp::NONE, String::new())); Some(Ask { slot, part, model, points: p.shape.pos.len(), texture: p.tex[0].clone() }) }).collect()
 }
 impl Whose {
@@ -78,6 +78,8 @@ mod tests {
         // the hair itself before its hairline; without one, the extra part that is listed first
         assert_eq!(seen(&[], vec![p(FACE, None, 5, "skin"), p(HAIR, Some((1, 3, 8, "Line")), 9, "line"), p(HAIR, Some((2, 3, 0, "Hair")), 4, "hair"), p(0, None, 9, "lash")]), is(&[(FACE, "skin"), (HAIR, "hair")]));
         assert_eq!(seen(&[2], vec![p(HAIR, Some((1, 3, 8, "Line")), 9, "line"), p(HAIR, Some((2, 3, 8, "Hair")), 4, "hair")]), is(&[(HAIR, "hair")]));
+        // only loose parts: the one that is listed first, however small it is
+        assert_eq!(seen(&[2, 1], vec![p(HAIR, Some((1, 0, 8, "Line")), 9, "line"), p(HAIR, Some((2, 0, 8, "Horns")), 4, "horns"), p(HAIR, None, 20, "loose")]), is(&[(HAIR, "horns")]));
         // without a record the biggest one with a texture; no scar is nothing to ask about
         assert_eq!(seen(&[], vec![p(HAIR, None, 1, "line"), p(HAIR, None, 4, "hair"), p(HAIR, None, 9, ""), p(4, None, 2, "beard"), p(5, Some((3, 5, 0, "MarksNoScar")), 3, "none")]), is(&[(HAIR, "hair"), (4, "beard")]));
     }
