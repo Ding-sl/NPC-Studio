@@ -176,7 +176,7 @@ fn chooser(ui: &mut Ui, value: &str, active: bool) -> bool {
 /// The mod a part comes from. While it is being looked for the line is there, so that nothing jumps; it stays away when nobody knows.
 fn origins(ui: &mut Ui, (asked, mods): &Behind, slot: u32) {
     let line = |ui: &mut Ui, t: String| { ui.horizontal(|ui| { ui.add_space(12.0); ui.add(Label::new(RichText::new(t).size(12.5).color(MUTED)).truncate()); }); }; let Some(v) = mods else { if asked.iter().any(|a| a.slot == slot) { line(ui, " ".into()); } return };
-    if let Some(f) = v.iter().find(|f| f.slot == slot) { line(ui, format!("from {}", f.of)); if let Some(t) = &f.textures { line(ui, format!("textures from {t}")); } }
+    if let Some(f) = v.iter().find(|f| f.slot == slot) { if let Some(m) = &f.of { line(ui, format!("from {m}")); } if let Some(t) = &f.textures { line(ui, format!("textures from {t}")); } }
 }
 fn commit(o: &mut Open, before: Npc) { if !same_look(&before, &o.now) { o.undo.push(before); o.redo.clear(); if o.undo.len() > 200 { o.undo.remove(0); } } }
 fn layers(o: &Open, kind: u16) -> Vec<TintMask> { o.orig.race.sex[o.now.female as usize].tints.iter().filter(|m| m.kind == kind && !m.file.is_empty()).cloned().collect() }
