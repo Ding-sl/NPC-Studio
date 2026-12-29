@@ -10,6 +10,7 @@ NPC Studio is a Windows program that works with Mod Organizer 2 and Vortex. Pick
 
 ## What it does
 - **Edit faces:** hair, beards, eyebrows, eyes, scars, war paint, dirt, skin tone, makeup and face shape, with previews on the person.
+- **See the full body:** the person with their outfit, also one that SkyPatcher gives them. Take off the headgear or the clothes to look at what is under them. This is only a preview.
 - **Choose between replacers:** see every face your mods have for someone side by side, and use the one you click.
 - **RaceMenu presets:** put a preset on any NPC it fits.
 - **Restyle a group:** get suggestions for a whole town, hold or mod, and approve them person by person.
@@ -64,6 +65,7 @@ gh attestation verify "NPC Studio.exe" -R Flob26/NPC-Studio
 - `--open <editor id>`, `--search <text>`, `--home <plugin>` set the starting view.
 - `--output <folder>` saves somewhere else.
 - `--start` skips the start page.
+- `--whole 1` starts with the full body.
 
 ## Source layout
 - `src/bsa.rs, esp.rs, nif.rs, tri.rs, dds.rs` - readers for Skyrim's files
@@ -73,6 +75,7 @@ gh attestation verify "NPC Studio.exe" -R Flob26/NPC-Studio
 - `src/vortex.rs, below.rs, links.rs, standing.rs` - Vortex's list of deployed files, the faces of every mod in its staging folder, saving without changing files that other mods share, and whether the saved faces are in the game
 - `src/face.rs` - NPC records, head parts, face morphs, skin tint layers
 - `src/scene.rs` - one head: exported or rebuilt, with edits applied as differences
+- `src/body.rs, whole.rs` - the full body: outfit, armour and body meshes on the skeleton, and that view in the window
 - `src/save.rs, safe.rs, espw.rs, nifw.rs, bc7.rs` - saving: plugin, face mesh and skin texture writers, with read-back checks; `safe.rs` keeps the files on disk whole (all or nothing, a good copy, one program at a time)
 - `tools/check.py` - checks a saved mod the way the game reads it; shares no code with the program
 - `src/faces.rs, chosen.rs` - every face the installed mods have for a person, and the one chosen for them (`NPC Studio/chosen faces.txt`)
@@ -83,7 +86,7 @@ gh attestation verify "NPC Studio.exe" -R Flob26/NPC-Studio
 - `src/reset.rs` - everyone back to how the mods made them
 - `src/suggest.rs` - suggests looks for a whole group: measures every hair, beard and brow, keeps to what suits the person, spreads the styles, lends faces to people nobody worked on
 - `src/shades.rs, likes.rs, picks.rs` - names and order of the hair colors, the favorites file (`NPC Studio favorites.txt` beside the program), and both in the window
-- `src/bin/probe.rs` - test tool: `colors`, `rebuild`, `solve`, `tint`, `audit`, `plain`, `pack`, `nifcopy`, `espcopy`, `savetest`, `swaptest`, `resave`, `misfits`, `repair`, `flagdiff`, `skins`, `versions`, `twins`, `oldtest` and `oldfuzz` (faces in the old mesh format), `choosetest` (needs `OUT` to be a new folder), `breaktest` (random mixed changes over several saves, also needs `OUT`), `cuttest` (`OUT` is a saved mod: a save cut off or refused at every step), `offtest` (`HAIR`, `PROFILE2`: a needed mod switched off for a while), `gaps` (people whose plugin and face file name different pieces), `fuzz` (damaged files through everything that reads them, about a minute; `SEED`, `MUCH`), `digest` (numbers to compare two versions of the readers), `suggest` (before and after sheets), `suggesttest`, `saved`, `folk`, `forms`, `lineup`, `types`
+- `src/bin/probe.rs` - test tool: `colors`, `rebuild`, `solve`, `tint`, `audit`, `plain`, `pack`, `nifcopy`, `espcopy`, `savetest`, `swaptest`, `resave`, `misfits`, `repair`, `flagdiff`, `skins`, `versions`, `twins`, `oldtest` and `oldfuzz` (faces in the old mesh format), `choosetest` (needs `OUT` to be a new folder), `breaktest` (random mixed changes over several saves, also needs `OUT`), `cuttest` (`OUT` is a saved mod: a save cut off or refused at every step), `offtest` (`HAIR`, `PROFILE2`: a needed mod switched off for a while), `gaps` (people whose plugin and face file name different pieces), `fuzz` (damaged files through everything that reads them, about a minute; `SEED`, `MUCH`), `digest` (numbers to compare two versions of the readers), `bodies` (what everyone wears, and what could not be shown), `suggest` (before and after sheets), `suggesttest`, `saved`, `folk`, `forms`, `lineup`, `types`
 
 Files that a save replaces are kept in `NPC Studio/originals` inside the output mod.
 
