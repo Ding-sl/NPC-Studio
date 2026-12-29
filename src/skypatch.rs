@@ -1,11 +1,13 @@
 //! SkyPatcher (an SKSE plugin) can give a person another person's look when the game runs. Reads its npc inis, only to tell the user about it.
-//! Only lines that name people directly are used: `filterByNpcs=Skyrim.esm|B9982:copyVisualStyle=JenassaDF.esp|832`. Lines with other filters are left alone.
+//! Only lines that name people directly are used: `filterByNpcs=Skyrim.esm|B9982:copyVisualStyle=JenassaDF.esp|832`, or by editor ID: `filterByNpcs=HousecarlWhiterun:copyVisualStyle=A_HousecarlWhiterun`. Lines with other filters are left alone.
 use crate::{esp::{Db, Key, NONE}, vfs::Vfs};
 use std::collections::HashMap;
 
-/// `Plugin.esp|832` -> plugin and record number without its load order part.
-fn id(s: &str) -> Option<(String, u32)> { let (p, i) = s.trim().split_once('|')?; let i = i.trim(); let i = i.strip_prefix("0x").or(i.strip_prefix("0X")).unwrap_or(i); let n = u32::from_str_radix(i, 16).ok()? & 0xff_ffff; (n != 0 && !p.trim().is_empty()).then(|| (p.trim().to_ascii_lowercase(), n)) }
-type Id = (String, u32);
+/// Plugin and record number, or an editor ID, both in small letters.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Id { Num(String, u32), Name(String) }
+/// `Plugin.esp|832` -> plugin and record number without its load order part. Without a `|` it is an editor ID, and `none` is nobody.
+fn id(s: &str) -> Option<Id> { let s = s.trim(); let Some((p, i)) = s.split_once('|') else { return (!s.is_empty() && !s.eq_ignore_ascii_case("none")).then(|| Id::Name(s.to_ascii_lowercase())) }; let i = i.trim(); let i = i.strip_prefix("0x").or(i.strip_prefix("0X")).unwrap_or(i); let n = u32::from_str_radix(i, 16).ok()? & 0xff_ffff; (n != 0 && !p.trim().is_empty()).then(|| Id::Num(p.trim().to_ascii_lowercase(), n)) }
 /// One line -> the people it names and whose look they get.
 pub fn line(l: &str) -> Option<(Vec<Id>, Id)> {
     let (mut who, mut from) = (vec![], None);
@@ -17,19 +19,34 @@ pub fn line(l: &str) -> Option<(Vec<Id>, Id)> {
 }
 /// Person -> whose look they get in game. Files are taken in name order and the last line wins, which is a guess.
 pub fn load(vfs: &Vfs, db: &Db) -> HashMap<Key, Key> {
-    let key = |(p, n): &Id| db.plugin_index(p).map(|i| Key { plugin: i, id: if db.plugins[i as usize].light { n & 0xfff } else { *n } }).filter(|k| db.recs.get(k).is_some_and(|r| &r.0 == b"NPC_")).unwrap_or(NONE);
+    let lines: Vec<_> = vfs.list("skse\\plugins\\skypatcher\\npc").iter().filter(|f| f.ends_with(".ini")).filter_map(|f| vfs.read(f)).flat_map(|b| crate::text(&b).lines().filter_map(line).collect::<Vec<_>>()).collect();
+    // every person has to be read for this, so only when a line needs it. The game keeps the first of two people with the same editor ID
+    let mut names = HashMap::new(); if lines.iter().any(|(who, from)| who.iter().chain([from]).any(|i| matches!(i, Id::Name(_)))) { for k in db.all(b"NPC_") { names.entry(db.edid(k).to_ascii_lowercase()).or_insert(k); } }
+    let key = |i: &Id| match i { Id::Name(n) => names.get(n).copied(), Id::Num(p, n) => db.plugin_index(p).map(|i| Key { plugin: i, id: if db.plugins[i as usize].light { n & 0xfff } else { *n } }).filter(|k| db.recs.get(k).is_some_and(|r| &r.0 == b"NPC_")) }.unwrap_or(NONE);
     let mut out = HashMap::new();
-    for f in vfs.list("skse\\plugins\\skypatcher\\npc").iter().filter(|f| f.ends_with(".ini")) {
-        let Some(b) = vfs.read(f) else { continue };
-        for (who, from) in crate::text(&b).lines().filter_map(line) { let from = key(&from); if from == NONE { continue; } for k in who.iter().map(key).filter(|k| *k != NONE && *k != from) { out.insert(k, from); } }
-    }
+    for (who, from) in &lines { let from = key(from); if from == NONE { continue; } for k in who.iter().map(key).filter(|k| *k != NONE && *k != from) { out.insert(k, from); } }
     out
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn i(p: &str, n: u32) -> Id { (p.into(), n) }
+    fn i(p: &str, n: u32) -> Id { Id::Num(p.into(), n) }
+    fn e(n: &str) -> Id { Id::Name(n.into()) }
     #[test] fn direct() { assert_eq!(line("filterByNpcs=Skyrim.esm|B9982:copyVisualStyle=JenassaDF.esp|832\r"), Some((vec![i("skyrim.esm", 0xB9982)], i("jenassadf.esp", 0x832)))); }
     #[test] fn several_and_spaces() { assert_eq!(line("\u{feff} FilterByNPCs = A.esp|0x01000801 , B.esp|802 : weight=50 : copyVisualStyle = C.esl|FE000803 "), Some((vec![i("a.esp", 0x801), i("b.esp", 0x802)], i("c.esl", 0x803)))); }
-    #[test] fn not_ours() { for l in ["", "::=", ";filterByNpcs=A.esp|1:copyVisualStyle=B.esp|2", "filterByNpcs=A.esp|1:skin=B.esp|2", "filterByNpcs=A.esp|zz:copyVisualStyle=B.esp|2", "filterByNpcs=|1:copyVisualStyle=B.esp|2", "filterByNpcs=A.esp|1:copyVisualStyle=B.esp", "copyVisualStyle=B.esp|2", "filterByRaces=A.esp|1:copyVisualStyle=B.esp|2", "filterByNpcs=A.esp|1:filterByFactions=A.esp|3:copyVisualStyle=B.esp|2"] { assert_eq!(line(l), None, "{l}"); } }
+    #[test] fn by_editor_id() {
+        assert_eq!(line("filterByNpcs=HousecarlWhiterun:copyVisualStyle=A_HousecarlWhiterun\r"), Some((vec![e("housecarlwhiterun")], e("a_housecarlwhiterun"))));
+        assert_eq!(line("filterByNpcs = Lydia , A.esp|801,Aela : copyVisualStyle = B.esp|802"), Some((vec![e("lydia"), i("a.esp", 0x801), e("aela")], i("b.esp", 0x802)))); assert_eq!(line("filterByNpcs=A.esp|1:copyVisualStyle=Her"), Some((vec![i("a.esp", 1)], e("her"))));
+    }
+    #[test] fn not_ours() { for l in ["", "::=", ";filterByNpcs=A.esp|1:copyVisualStyle=B.esp|2", "filterByNpcs=A.esp|1:skin=B.esp|2", "filterByNpcs=A.esp|zz:copyVisualStyle=B.esp|2", "filterByNpcs=|1:copyVisualStyle=B.esp|2", "filterByNpcs=A.esp|1:copyVisualStyle=", "filterByNpcs=A.esp|1:copyVisualStyle=None", "filterByNpcs= , none:copyVisualStyle=Her", "copyVisualStyle=B.esp|2", "filterByRaces=A.esp|1:copyVisualStyle=B.esp|2", "filterByNpcs=A.esp|1:filterByFactions=A.esp|3:copyVisualStyle=B.esp|2"] { assert_eq!(line(l), None, "{l}"); } }
+    /// People are found by their editor ID too. When two have the same one, the first is taken, as the game does.
+    #[test] fn editor_ids() {
+        let sub = |t: &[u8; 4], b: &[u8]| { let mut v = t.to_vec(); v.extend((b.len() as u16).to_le_bytes()); v.extend(b); v }; let rec = |id: u32, e: &str| { let b = sub(b"EDID", format!("{e}\0").as_bytes()); let mut v = b"NPC_".to_vec(); v.extend((b.len() as u32).to_le_bytes()); v.extend([0; 4]); v.extend(id.to_le_bytes()); v.extend([0; 8]); v.extend(b); v };
+        let plugin = |r: Vec<u8>| { let mut v = b"TES4".to_vec(); v.extend([0; 20]); v.extend(b"GRUP"); v.extend((r.len() as u32 + 24).to_le_bytes()); v.extend(b"NPC_"); v.extend([0; 12]); v.extend(r); v };
+        let mut db = Db::empty(); for (n, r) in [("A.esp", [rec(1, "Lydia"), rec(2, "Jenassa"), rec(3, "Twin"), rec(4, "Aela"), rec(5, "Mjoll")].concat()), ("B.esp", [rec(1, "B_Lydia"), rec(2, "Twin")].concat())] { db.add(&Vfs::default(), n, Some(plugin(r))); }
+        let d = std::env::temp_dir().join(format!("nps-looks-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); let npc = d.join("skse/plugins/skypatcher/npc"); std::fs::create_dir_all(&npc).unwrap(); let k = |plugin, id| Key { plugin, id };
+        let looks = |t: &str| { std::fs::write(npc.join("a.ini"), t).unwrap(); let mut v: Vec<_> = load(&Vfs::new(vec![d.clone(), d.clone()]), &db).into_iter().collect(); v.sort(); v };
+        assert_eq!(looks("filterByNpcs=LYDIA:copyVisualStyle=b_lydia\r\nfilterByNpcs=A.esp|2, Aela :copyVisualStyle=B_Lydia\r\nfilterByNpcs=Mjoll:copyVisualStyle=B.esp|1\r\n"), [1, 2, 4, 5].map(|i| (k(0, i), k(1, 1))));
+        assert_eq!(looks("filterByNpcs=Nobody,Lydia:copyVisualStyle=Twin\nfilterByNpcs=Aela:copyVisualStyle=Nobody\nfilterByNpcs=Jenassa:copyVisualStyle=A.esp|2\nfilterByNpcs=Mjoll:copyVisualStyle=none"), [(k(0, 1), k(0, 3))]); let _ = std::fs::remove_dir_all(&d);
+    }
 }
