@@ -20,9 +20,9 @@ pub fn line(l: &str) -> Option<(Vec<Id>, Id)> {
 /// Person -> whose look they get in game. Files are taken in name order and the last line wins, which is a guess.
 pub fn load(vfs: &Vfs, db: &Db) -> HashMap<Key, Key> {
     let lines: Vec<_> = vfs.list("skse\\plugins\\skypatcher\\npc").iter().filter(|f| f.ends_with(".ini")).filter_map(|f| vfs.read(f)).flat_map(|b| crate::text(&b).lines().filter_map(line).collect::<Vec<_>>()).collect();
-    // every person has to be read for this, so only when a line needs it. The game keeps every name a person had in any plugin, and the first of two people with the same one
-    let mut names = HashMap::new(); if lines.iter().any(|(who, from)| who.iter().chain([from]).any(|i| matches!(i, Id::Name(_)))) { let mut all: Vec<_> = db.recs.iter().filter(|(_, r)| &r.0 == b"NPC_").flat_map(|(k, r)| r.1.iter().map(move |l| (*l, *k))).collect(); all.sort(); for (l, k) in all { names.entry(db.edid_at(l).to_ascii_lowercase()).or_insert(k); } }
-    let key = |i: &Id| match i { Id::Name(n) => names.get(n).copied(), Id::Num(p, n) => db.plugin_index(p).map(|i| Key { plugin: i, id: if db.plugins[i as usize].light { n & 0xfff } else { *n } }).filter(|k| db.recs.get(k).is_some_and(|r| &r.0 == b"NPC_")) }.unwrap_or(NONE);
+    // every record has to be read for this, so only when a line needs it. The game keeps every name a record had in any plugin, and the first of two records with the same one, whatever they are. Kinds of records that are not loaded here can't be seen
+    let mut names = HashMap::new(); if lines.iter().any(|(who, from)| who.iter().chain([from]).any(|i| matches!(i, Id::Name(_)))) { let mut all: Vec<_> = db.recs.iter().flat_map(|(k, r)| r.1.iter().map(move |l| (*l, *k))).collect(); all.sort(); for (l, k) in all { names.entry(db.edid_at(l).to_ascii_lowercase()).or_insert(k); } }
+    let key = |i: &Id| match i { Id::Name(n) => names.get(n).copied(), Id::Num(p, n) => db.plugin_index(p).map(|i| Key { plugin: i, id: if db.plugins[i as usize].light { n & 0xfff } else { *n } }) }.filter(|k| db.recs.get(k).is_some_and(|r| &r.0 == b"NPC_")).unwrap_or(NONE);
     let mut out = HashMap::new();
     for (who, from) in &lines { let from = key(from); if from == NONE { continue; } for k in who.iter().map(key).filter(|k| *k != NONE && *k != from) { out.insert(k, from); } }
     out
@@ -50,6 +50,8 @@ mod tests {
         assert_eq!(looks(&db, "filterByNpcs=Nobody,Lydia:copyVisualStyle=Twin\nfilterByNpcs=Aela:copyVisualStyle=Nobody\nfilterByNpcs=Jenassa:copyVisualStyle=A.esp|2\nfilterByNpcs=Mjoll:copyVisualStyle=none"), [(k(0, 1), k(0, 3))]);
         // C.esp renames Aela and has somebody else with her old name: both names are hers
         let mast = sub(b"MAST", b"A.esp\0"); let mut c = plugin([rec(4, "C_Aela"), rec(0x0100_0005, "Aela")].concat()); c[4..8].copy_from_slice(&(mast.len() as u32).to_le_bytes()); c.splice(24..24, mast); db.add(&Vfs::default(), "C.esp", Some(c));
-        assert_eq!(looks(&db, "filterByNpcs=Lydia:copyVisualStyle=Aela\nfilterByNpcs=Mjoll:copyVisualStyle=C_Aela"), [(k(0, 1), k(0, 4)), (k(0, 5), k(0, 4))]); let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(looks(&db, "filterByNpcs=Lydia:copyVisualStyle=Aela\nfilterByNpcs=Mjoll:copyVisualStyle=C_Aela"), [(k(0, 1), k(0, 4)), (k(0, 5), k(0, 4))]);
+        // the game has one list of names for everything, so a faction that comes first hides the person
+        let mut f = plugin(rec(1, "D_Twin")); for i in [32, 48] { f[i..i + 4].copy_from_slice(b"FACT"); } db.add(&Vfs::default(), "D.esp", Some(f)); db.add(&Vfs::default(), "E.esp", Some(plugin(rec(1, "D_Twin")))); assert_eq!(looks(&db, "filterByNpcs=Lydia:copyVisualStyle=D_Twin\nfilterByNpcs=D_Twin:copyVisualStyle=Lydia"), []); let _ = std::fs::remove_dir_all(&d);
     }
 }
