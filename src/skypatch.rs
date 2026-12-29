@@ -20,8 +20,8 @@ pub fn line(l: &str) -> Option<(Vec<Id>, Id)> {
 /// Person -> whose look they get in game. Files are taken in name order and the last line wins, which is a guess.
 pub fn load(vfs: &Vfs, db: &Db) -> HashMap<Key, Key> {
     let lines: Vec<_> = vfs.list("skse\\plugins\\skypatcher\\npc").iter().filter(|f| f.ends_with(".ini")).filter_map(|f| vfs.read(f)).flat_map(|b| crate::text(&b).lines().filter_map(line).collect::<Vec<_>>()).collect();
-    // every person has to be read for this, so only when a line needs it. The game keeps the first of two people with the same editor ID
-    let mut names = HashMap::new(); if lines.iter().any(|(who, from)| who.iter().chain([from]).any(|i| matches!(i, Id::Name(_)))) { for k in db.all(b"NPC_") { names.entry(db.edid(k).to_ascii_lowercase()).or_insert(k); } }
+    // every person has to be read for this, so only when a line needs it. The game keeps every name a person had in any plugin, and the first of two people with the same one
+    let mut names = HashMap::new(); if lines.iter().any(|(who, from)| who.iter().chain([from]).any(|i| matches!(i, Id::Name(_)))) { let mut all: Vec<_> = db.recs.iter().filter(|(_, r)| &r.0 == b"NPC_").flat_map(|(k, r)| r.1.iter().map(move |l| (*l, *k))).collect(); all.sort(); for (l, k) in all { names.entry(db.edid_at(l).to_ascii_lowercase()).or_insert(k); } }
     let key = |i: &Id| match i { Id::Name(n) => names.get(n).copied(), Id::Num(p, n) => db.plugin_index(p).map(|i| Key { plugin: i, id: if db.plugins[i as usize].light { n & 0xfff } else { *n } }).filter(|k| db.recs.get(k).is_some_and(|r| &r.0 == b"NPC_")) }.unwrap_or(NONE);
     let mut out = HashMap::new();
     for (who, from) in &lines { let from = key(from); if from == NONE { continue; } for k in who.iter().map(key).filter(|k| *k != NONE && *k != from) { out.insert(k, from); } }
@@ -45,8 +45,11 @@ mod tests {
         let plugin = |r: Vec<u8>| { let mut v = b"TES4".to_vec(); v.extend([0; 20]); v.extend(b"GRUP"); v.extend((r.len() as u32 + 24).to_le_bytes()); v.extend(b"NPC_"); v.extend([0; 12]); v.extend(r); v };
         let mut db = Db::empty(); for (n, r) in [("A.esp", [rec(1, "Lydia"), rec(2, "Jenassa"), rec(3, "Twin"), rec(4, "Aela"), rec(5, "Mjoll")].concat()), ("B.esp", [rec(1, "B_Lydia"), rec(2, "Twin")].concat())] { db.add(&Vfs::default(), n, Some(plugin(r))); }
         let d = std::env::temp_dir().join(format!("nps-looks-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); let npc = d.join("skse/plugins/skypatcher/npc"); std::fs::create_dir_all(&npc).unwrap(); let k = |plugin, id| Key { plugin, id };
-        let looks = |t: &str| { std::fs::write(npc.join("a.ini"), t).unwrap(); let mut v: Vec<_> = load(&Vfs::new(vec![d.clone(), d.clone()]), &db).into_iter().collect(); v.sort(); v };
-        assert_eq!(looks("filterByNpcs=LYDIA:copyVisualStyle=b_lydia\r\nfilterByNpcs=A.esp|2, Aela :copyVisualStyle=B_Lydia\r\nfilterByNpcs=Mjoll:copyVisualStyle=B.esp|1\r\n"), [1, 2, 4, 5].map(|i| (k(0, i), k(1, 1))));
-        assert_eq!(looks("filterByNpcs=Nobody,Lydia:copyVisualStyle=Twin\nfilterByNpcs=Aela:copyVisualStyle=Nobody\nfilterByNpcs=Jenassa:copyVisualStyle=A.esp|2\nfilterByNpcs=Mjoll:copyVisualStyle=none"), [(k(0, 1), k(0, 3))]); let _ = std::fs::remove_dir_all(&d);
+        let looks = |db: &Db, t: &str| { std::fs::write(npc.join("a.ini"), t).unwrap(); let mut v: Vec<_> = load(&Vfs::new(vec![d.clone(), d.clone()]), db).into_iter().collect(); v.sort(); v };
+        assert_eq!(looks(&db, "filterByNpcs=LYDIA:copyVisualStyle=b_lydia\r\nfilterByNpcs=A.esp|2, Aela :copyVisualStyle=B_Lydia\r\nfilterByNpcs=Mjoll:copyVisualStyle=B.esp|1\r\n"), [1, 2, 4, 5].map(|i| (k(0, i), k(1, 1))));
+        assert_eq!(looks(&db, "filterByNpcs=Nobody,Lydia:copyVisualStyle=Twin\nfilterByNpcs=Aela:copyVisualStyle=Nobody\nfilterByNpcs=Jenassa:copyVisualStyle=A.esp|2\nfilterByNpcs=Mjoll:copyVisualStyle=none"), [(k(0, 1), k(0, 3))]);
+        // C.esp renames Aela and has somebody else with her old name: both names are hers
+        let mast = sub(b"MAST", b"A.esp\0"); let mut c = plugin([rec(4, "C_Aela"), rec(0x0100_0005, "Aela")].concat()); c[4..8].copy_from_slice(&(mast.len() as u32).to_le_bytes()); c.splice(24..24, mast); db.add(&Vfs::default(), "C.esp", Some(c));
+        assert_eq!(looks(&db, "filterByNpcs=Lydia:copyVisualStyle=Aela\nfilterByNpcs=Mjoll:copyVisualStyle=C_Aela"), [(k(0, 1), k(0, 4)), (k(0, 5), k(0, 4))]); let _ = std::fs::remove_dir_all(&d);
     }
 }
