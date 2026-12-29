@@ -38,6 +38,8 @@ pub fn npc(db: &Db, k: Key) -> Option<Npc> { let (t, l) = db.winner(k)?; (&t == 
 
 #[derive(Clone, Debug, Default)]
 pub struct HeadPart { pub key: Key, pub edid: String, pub name: String, pub model: String, pub flags: u8, pub kind: u32, pub extra: Vec<Key>, pub tris: [String; 3], pub texset: Key, pub color: Key, pub races: Key }
+impl HeadPart { /// the part that stands for no scar at all
+    pub fn no_scar(&self) -> bool { let e = self.edid.to_lowercase(); self.kind == 5 && (e.contains("noscar") || e.contains("nogash")) } }
 pub fn head_part(db: &Db, k: Key) -> Option<HeadPart> {
     let (t, l) = db.winner(k)?; if &t != b"HDPT" { return None; }
     let d = db.data(l); let p = l.plugin;

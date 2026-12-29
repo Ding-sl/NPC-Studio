@@ -64,8 +64,10 @@ pub fn open(game: &Path, lists: &Path, ini: Option<&Path>, roots: Vec<PathBuf>, 
 /// Folders of the switched-on mods that hold faces, highest priority first, without our own.
 pub fn face_mods(prof: &Path, mods: &Path, over: &Path, ours: &Path) -> Vec<PathBuf> {
     let has = |r: &PathBuf| { let mut d = r.clone(); for n in ["meshes", "actors", "character", "facegendata"] { d = if cfg!(windows) { d.join(n) } else { match std::fs::read_dir(&d).ok().and_then(|r| r.flatten().find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(n))) { Some(e) => e.path(), None => return false } }; } d.is_dir() };
-    std::iter::once(over.to_path_buf()).chain(lines(&prof.join("modlist.txt")).iter().filter_map(|l| l.strip_prefix('+')).map(|m| mods.join(m))).filter(|r| r != ours).filter(has).collect()
+    mods_on(prof, mods, over).into_iter().filter(|r| r != ours).filter(has).collect()
 }
+/// Folders of all switched-on mods, highest priority first.
+pub fn mods_on(prof: &Path, mods: &Path, over: &Path) -> Vec<PathBuf> { std::iter::once(over.to_path_buf()).chain(lines(&prof.join("modlist.txt")).iter().filter_map(|l| l.strip_prefix('+')).map(|m| mods.join(m))).collect() }
 pub(crate) fn setting(ini: &Path, k: &str) -> Option<String> { lines(ini).iter().find_map(|x| { let (a, b) = x.split_once('=')?; a.trim().eq_ignore_ascii_case(k).then(|| unquote(b.trim())) }) }
 /// A value as Qt writes it: letters it does not trust are \x and their number, and byte arrays hold UTF-8 byte by byte.
 fn unquote(v: &str) -> String {

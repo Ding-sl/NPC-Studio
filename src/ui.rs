@@ -1,7 +1,7 @@
 use crate::*;
 use eframe::{egui::{self, *}, glow};
 use npcstudio::esp::Key;
-use npcstudio::{render::*, save::same_look, scene::own};
+use npcstudio::{render::*, save::same_look, scene::own, whose};
 use std::collections::HashMap;
 #[path = "finish.rs"] mod finish;
 #[path = "walk.rs"] mod walk;
@@ -72,6 +72,7 @@ struct Open { key: Key, person: Person, orig: Arc<Head>, orig_drawn: Drawn, head
     Hair(Option<Key>), /// people who have a face from more than one mod
     Choice }
 #[derive(PartialEq, Clone, Copy)] enum Who { People, Everyone, Edited, Fixed }
+type Behind = (Vec<whose::Ask>, Option<Vec<whose::Origin>>);
 #[derive(PartialEq, Clone, Copy)] enum Tab { Look, Shape }
 pub struct App {
     fav: picks::Favorites, /// in our mod or on the way there without having been edited: a plugin was hiding their face
@@ -81,7 +82,8 @@ pub struct App {
     shelf: Option<shelf::Shelf>, sliders: Option<Arc<npcstudio::preset::Sliders>>,
     rx: mpsc::Receiver<Done>, tx: mpsc::Sender<Done>, queue: Arc<Queue>, core: Option<Arc<Core>>, error: Option<String>, r: Renderer, target: Option<(Target, TextureId)>,
     thumbs: HashMap<Key, Thumb>, ready: Vec<(Key, Box<Head>, Files)>, choices: Vec<(u32, usize, Box<Head>, Files, bool)>, open: Option<Open>, picker: Option<Picker>, gen: u32, palette: Option<u16>, tab: Tab, /// only show parts from this mod in the pickers
-    part_mod: Option<String>, /// people whose face a later plugin hides
+    part_mod: Option<String>, /// what is on the head on screen, and the mods it comes from once they are known
+    behind: Behind, /// people whose face a later plugin hides
     misfits: Vec<Key>,
     loading: Option<Key>, cam: Camera, cam_to: Camera, light: Light, search: String, who: Who, /// show only some of the people
     home: Option<Home>, list: Vec<usize>, dirty: bool, homes: Vec<(Home, usize)>, menu: homes::Menu,
@@ -149,7 +151,7 @@ fn pretty(edid: &str) -> String {
     for c in t.replace('_', " ").chars() { if (c.is_uppercase() && last.is_lowercase()) || (c.is_ascii_digit() && last.is_alphabetic()) || (c.is_alphabetic() && last.is_ascii_digit()) { s.push(' '); } s.push(c); last = c; }
     let mut p: Vec<&str> = s.split_whitespace().collect(); if p.len() > 1 && p[0].chars().all(|c| c.is_ascii_digit()) { let n = p.remove(0); p.push(n); } let s = p.join(" "); if s.is_empty() { return edid.into(); } if s.chars().all(|c| c.is_ascii_digit() || c == ' ') { return format!("Style {s}"); } let mut c = s.chars(); c.next().unwrap().to_uppercase().collect::<String>() + c.as_str()
 }
-fn part_name(h: &HeadPart) -> String { let e = h.edid.to_lowercase(); if h.kind == 5 && (e.contains("noscar") || e.contains("nogash")) { return "None".into(); } if h.kind == 5 { return pretty(&h.edid); } pretty(if h.name.len() < 3 { &h.edid } else { &h.name }) }
+fn part_name(h: &HeadPart) -> String { if h.no_scar() { return "None".into(); } if h.kind == 5 { return pretty(&h.edid); } pretty(if h.name.len() < 3 { &h.edid } else { &h.name }) }
 /// The part on their head: their own, or the one their race gives everyone.
 fn worn(db: &npcstudio::esp::Db, o: &Open, n: &Npc, kind: u32) -> Option<Key> { own(db, &o.orig, n, kind).or_else(|| o.orig.race.sex[n.female as usize].parts.iter().map(|p| p.1).find(|k| head_part(db, *k).is_some_and(|h| h.kind == kind))) }
 /// An untouched face can wear something else than its record says: name what is seen.
@@ -171,13 +173,18 @@ fn chooser(ui: &mut Ui, value: &str, active: bool) -> bool {
     let mut j = text::LayoutJob::simple_singleline(value.into(), FontId::proportional(14.0), Color32::WHITE); j.wrap = text::TextWrapping::truncate_at_width(rect.width() - 96.0); let g = ui.painter().layout_job(j); ui.painter().galley(pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0), g, TEXT);
     ui.painter().text(pos2(rect.right() - 12.0, rect.center().y), Align2::RIGHT_CENTER, if active { "Choosing" } else { "Choose" }, FontId::proportional(13.0), if active { TEXT } else { ICE }); r.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
+/// The mod a part comes from. While it is being looked for the line is there, so that nothing jumps; it stays away when nobody knows.
+fn origins(ui: &mut Ui, (asked, mods): &Behind, slot: u32) {
+    let line = |ui: &mut Ui, t: String| { ui.horizontal(|ui| { ui.add_space(12.0); ui.add(Label::new(RichText::new(t).size(12.5).color(MUTED)).truncate()); }); }; let Some(v) = mods else { if asked.iter().any(|a| a.slot == slot) { line(ui, " ".into()); } return };
+    if let Some(f) = v.iter().find(|f| f.slot == slot) { if let Some(m) = &f.of { line(ui, format!("from {m}")); } if let Some(t) = &f.textures { line(ui, format!("textures from {t}")); } }
+}
 fn commit(o: &mut Open, before: Npc) { if !same_look(&before, &o.now) { o.undo.push(before); o.redo.clear(); if o.undo.len() > 200 { o.undo.remove(0); } } }
 fn layers(o: &Open, kind: u16) -> Vec<TintMask> { o.orig.race.sex[o.now.female as usize].tints.iter().filter(|m| m.kind == kind && !m.file.is_empty()).cloned().collect() }
 fn tint(n: &mut Npc, m: &TintMask, db: &npcstudio::esp::Db) -> usize { if let Some(i) = n.tints.iter().position(|t| t.index == m.index) { return i; } let c = color(db, m.default).or_else(|| m.presets.first().and_then(|p| color(db, p.0))).unwrap_or([0.3, 0.05, 0.05]); let c = c.map(|v| (v * 255.0) as u8); n.tints.push(Tint { index: m.index, color: [c[0], c[1], c[2], 0], value: 0.0, preset: -1 }); n.tints.len() - 1 }
 impl App {
     pub fn new(cc: &eframe::CreationContext, rx: mpsc::Receiver<Done>, tx: mpsc::Sender<Done>, queue: Arc<Queue>) -> Result<App, String> {
         style(&cc.egui_ctx); let gl = cc.gl.as_ref().ok_or("There is no OpenGL.")?; let r = Renderer::new(gl).inspect_err(|e| log(e))?; log(&format!("graphics: {}", r.about));
-        Ok(App { fav: Default::default(), r, rx, tx, queue, core: None, error: None, target: None, thumbs: HashMap::new(), ready: vec![], choices: vec![], open: None, picker: None, gen: 0, palette: None, tab: Tab::Look, part_mod: arg("--mod"), misfits: vec![], loading: None, cam: Camera::default(), cam_to: Camera::default(), light: Light::Studio, search: arg("--search").unwrap_or_default(), who: Who::People, home: None, list: vec![], dirty: true, homes: vec![], menu: Default::default(), drawn_state: None, compare: false, saving: None, message: None, closing: false, close_after: false, ctx: cc.egui_ctx.clone(), finish: None, sent: HashMap::new(), session: HashSet::new(), shot: arg("--shot").map(|s| (s, 0)), start: std::time::Instant::now(), letters: Default::default(), zoom: 1.0, stumbles: 0, placed: false, front: if greets() { welcome::Front::Looking } else { welcome::Front::Gone }, welcome: None, outside: None, looking: false, looked: None, needs: None, walk: 0, follow: false, scrolled: 0.0, faceless: HashSet::new(), held_mod: None, notices: vec![], hushed: vec![], fixed: HashSet::new(), edited: HashSet::new(), reset: None, choose: None, faced: Default::default(), group: None, shelf: None, sliders: None })
+        Ok(App { fav: Default::default(), r, rx, tx, queue, core: None, error: None, target: None, thumbs: HashMap::new(), ready: vec![], choices: vec![], open: None, picker: None, gen: 0, palette: None, tab: Tab::Look, part_mod: arg("--mod"), behind: Default::default(), misfits: vec![], loading: None, cam: Camera::default(), cam_to: Camera::default(), light: Light::Studio, search: arg("--search").unwrap_or_default(), who: Who::People, home: None, list: vec![], dirty: true, homes: vec![], menu: Default::default(), drawn_state: None, compare: false, saving: None, message: None, closing: false, close_after: false, ctx: cc.egui_ctx.clone(), finish: None, sent: HashMap::new(), session: HashSet::new(), shot: arg("--shot").map(|s| (s, 0)), start: std::time::Instant::now(), letters: Default::default(), zoom: 1.0, stumbles: 0, placed: false, front: if greets() { welcome::Front::Looking } else { welcome::Front::Gone }, welcome: None, outside: None, looking: false, looked: None, needs: None, walk: 0, follow: false, scrolled: 0.0, faceless: HashSet::new(), held_mod: None, notices: vec![], hushed: vec![], fixed: HashSet::new(), edited: HashSet::new(), reset: None, choose: None, faced: Default::default(), group: None, shelf: None, sliders: None })
     }
     /// The window is made for at least ROOM. On a smaller or strongly magnified screen everything gets a little smaller instead of being cut off.
     fn fit(&mut self, ctx: &Context) {
@@ -342,7 +349,7 @@ impl App {
     fn details(&mut self, ui: &mut Ui, gl: &glow::Context, frame: &mut eframe::Frame) {
         let c = self.core.clone().unwrap(); if self.open.is_none() { return; }
         let saving = self.saving.is_some(); let mut pick = None; let mut dress = false; let mut keep = false; let slot = self.picker.as_ref().map(|p| p.slot); let mut fresh = false; let mut said = notices::Pressed::default(); self.header(ui); let loading = self.loading.is_some(); let can_un = self.can_unchoose(); let tab = &mut self.tab; let palette = &mut self.palette; let k = self.open.as_ref().unwrap().key; let old = c.store.outdated(k).filter(|s| s.why == npcstudio::save::Why::Newer && c.store.pick(k).is_none()); let picked = c.store.is_chosen(k); let (mut un, mut plain_again) = (false, false);
-        let o = self.open.as_mut().unwrap(); let start = o.now.clone(); let base = o.orig.npc.clone();
+        let behind = &self.behind; let o = self.open.as_mut().unwrap(); let start = o.now.clone(); let base = o.orig.npc.clone();
         ui.add_enabled_ui(!saving, |ui| {
             let top = ui.cursor().top(); said = notices::about(ui, &c, o, old.as_ref());
             ui.add_space(2.0);
@@ -354,7 +361,7 @@ impl App {
             ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 4.0; let w = (ui.available_width() - 4.0) / 2.0; for (t, n) in [(Tab::Look, "Look"), (Tab::Shape, "Shape")] { if ui.add_sized([w, 32.0], Button::new(RichText::new(n).font(bold(14.0)).color(if *tab == t { Color32::WHITE } else { MUTED })).fill(if *tab == t { Color32::from_rgb(52, 84, 102) } else { RAISED })).clicked() { *tab = t; } } });
             let (mut edited, mut released) = (false, false);
             ScrollArea::vertical().id_salt(("details", *tab == Tab::Look)).auto_shrink(false).scroll_source(scroll_area::ScrollSource { drag: scroll_area::DragScroll::Never, ..Default::default() }).show(ui, |ui| { ui.set_max_width(ui.available_width() - 10.0);
-                if *tab == Tab::Look { look(ui, &c, o, &base, slot, palette, &mut pick, &mut edited, &mut released); } else { shape(ui, o, &base, &mut edited, &mut released); } ui.add_space(16.0); });
+                if *tab == Tab::Look { look(ui, &c, o, &base, slot, behind, palette, &mut pick, &mut edited, &mut released); } else { shape(ui, o, &base, &mut edited, &mut released); } ui.add_space(16.0); });
             if edited { dress = true; if o.before.is_none() { o.before = Some(start); } } if released { if let Some(b) = o.before.take() { commit(o, b); keep = true; fresh = true; } } if loading { walk::cover(ui, top); }
         });
         if dress { self.redress(gl); } if keep { self.keep(gl, frame); }
@@ -438,11 +445,11 @@ fn layer_controls(ui: &mut Ui, c: &Core, o: &mut Open, m: &TintMask, label: &str
     (e, d)
 }
 #[allow(clippy::too_many_arguments)]
-fn look(ui: &mut Ui, c: &Core, o: &mut Open, base: &Npc, slot: Option<Slot>, palette: &mut Option<u16>, pick: &mut Option<Slot>, edited: &mut bool, released: &mut bool) {
+fn look(ui: &mut Ui, c: &Core, o: &mut Open, base: &Npc, slot: Option<Slot>, mods: &Behind, palette: &mut Option<u16>, pick: &mut Option<Slot>, edited: &mut bool, released: &mut bool) {
     let db = &c.game.db; let name = |o: &Open, k: u32| shown(db, o, k).or_else(|| worn(db, o, &o.now, k)).and_then(|k| head_part(db, k)).map(|h| part_name(&h)).unwrap_or("None".into()); let sex = if o.now.female { 4 } else { 2 }; let race = o.now.race; let any = |k: u32| c.parts.iter().any(|h| h.kind == k && h.flags & sex != 0 && allowed(db, h, race));
     for (kind, title) in [(3, "Hair"), (4, "Beard"), (6, "Eyebrows"), (2, "Eyes"), (5, "Scars")] { let has = own(db, &o.orig, &o.now, kind).is_some() || any(kind); if !has || (kind == 4 && o.now.female) { continue; }
         let changed = scene::worn_in(db, &o.orig, &o.now, kind) != scene::worn_in(db, &o.orig, base, kind) || (kind == 3 && o.now.hair_color != base.hair_color); let title = if kind == 3 && matches!(o.person.race.as_str(), "Argonian") { "Horns and crests" } else { title };
-        if section(ui, title, changed, true, |ui| { if chooser(ui, &name(o, kind), slot == Some(Slot::Part(kind))) { *pick = Some(Slot::Part(kind)); } if kind == 3 && !o.colors.is_empty() && !slot.is_some_and(|s| s.hair_colored()) { let mut k = None; hair_colors(ui, c, o, &mut k); if let Some(k) = k { o.now.hair_color = k; *edited = true; *released = true; } } }) { let orig = o.orig.clone(); scene::reset(&c.game, &c.cache, &orig, &mut o.now, kind); if kind == 3 { o.now.hair_color = base.hair_color; } *edited = true; *released = true; } }
+        if section(ui, title, changed, true, |ui| { if chooser(ui, &name(o, kind), slot == Some(Slot::Part(kind))) { *pick = Some(Slot::Part(kind)); } origins(ui, mods, kind); if kind == 3 && !o.colors.is_empty() && !slot.is_some_and(|s| s.hair_colored()) { let mut k = None; hair_colors(ui, c, o, &mut k); if let Some(k) = k { o.now.hair_color = k; *edited = true; *released = true; } } }) { let orig = o.orig.clone(); scene::reset(&c.game, &c.cache, &orig, &mut o.now, kind); if kind == 3 { o.now.hair_color = base.hair_color; } *edited = true; *released = true; } }
     let diff = |o: &Open, kinds: &[u16]| { let l: Vec<u16> = o.orig.race.sex[o.now.female as usize].tints.iter().filter(|m| kinds.contains(&m.kind)).map(|m| m.index).collect(); let f = |n: &Npc| { let mut v: Vec<(u16, [u8; 3], i32)> = n.tints.iter().filter(|t| t.value > 0.0 && l.contains(&t.index)).map(|t| (t.index, [t.color[0], t.color[1], t.color[2]], (t.value * 100.0) as i32)).collect(); v.sort(); v }; f(&o.now) != f(base) };
     let undo = |o: &mut Open, kinds: &[u16]| { let l: Vec<u16> = o.orig.race.sex[o.now.female as usize].tints.iter().filter(|m| kinds.contains(&m.kind)).map(|m| m.index).collect(); o.now.tints.retain(|t| !l.contains(&t.index)); for (i, t) in base.tints.iter().enumerate() { if l.contains(&t.index) { o.now.tints.insert(i.min(o.now.tints.len()), t.clone()); } } };
     for (kind, title) in [(7u16, "War paint and tattoos"), (14, "Dirt")] { let l = layers(o, kind); if l.is_empty() { continue; } let cur = l.iter().find(|m| o.now.tints.iter().any(|t| t.index == m.index && t.value > 0.0)); let n = cur.map(|m| pretty(m.file.rsplit('\\').next().unwrap_or("").trim_end_matches(".dds"))).unwrap_or("None".into());

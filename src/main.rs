@@ -4,7 +4,8 @@ mod ui;
 use npcstudio::{esp::Key, face::*, home, save::{self, By, Store}, scene::{self, Head}, setup::{self, Game}, spot::{Kind, Spot, Standing}};
 use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::{mpsc, Arc, Condvar, Mutex}};
 
-pub struct Core { pub game: Game, pub cache: Cache, pub people: Vec<Person>, pub parts: Vec<HeadPart>, pub store: Store, /// where edits go, unless the command line said it
+pub struct Core { pub game: Game, pub cache: Cache, pub people: Vec<Person>, pub parts: Vec<HeadPart>, pub store: Store, /// which mod a file comes from
+    pub whose: npcstudio::whose::Whose, /// where edits go, unless the command line said it
     pub spot: Option<Spot>, /// looks already in our mod, and looks waiting to be saved
     /// mods with a face for each person, and the towns and hold they belong to (true: a hold)
     pub faces: HashMap<Key, Vec<String>>, pub places: HashMap<Key, Vec<(String, bool)>>, pub saved: Mutex<HashMap<Key, Npc>>, pub pending: Mutex<HashMap<Key, Npc>> }
@@ -171,16 +172,17 @@ fn other_game(p: &std::path::Path) -> Result<Spot, String> {
 }
 /// What saving works with, for the place the user has.
 fn store(s: &Spot) -> Store { s.store() }
-fn open_game(spot: Option<&Spot>) -> Result<(Game, Store), String> {
+/// The game, what saving works with, and MO2's switched-on mods.
+fn open_game(spot: Option<&Spot>) -> Result<(Game, Store, Vec<PathBuf>), String> {
     if let Some(s) = spot { let st = store(s); log(&format!("game {}, lists {:?}, saving to {}, {} mods with faces below", s.game.display(), s.lists, st.dir.display(), st.below.len()));
-        return Ok((s.open(&st), st)); }
+        return Ok((s.open(&st), st, s.mods())); }
     let out = arg("--output").map(|o| Store { dir: o.into(), plugin: save::PLUGIN.into(), own_folder: true, ..Default::default() });
     if let Some(d) = arg("--data") { let d = PathBuf::from(d); let l = d.join("order.txt"); let t = d.join(".lists"); let _ = std::fs::create_dir_all(&t); let st = out.unwrap_or_default();
-        let o = std::fs::read_to_string(&l).map_err(|e| e.to_string())?; std::fs::write(t.join("loadorder.txt"), &o).ok(); std::fs::write(t.join("plugins.txt"), o.lines().map(|l| format!("*{l}\n")).collect::<String>()).ok(); return Ok((setup::open(&d, &t, None, vec![d.clone()], &st), st)); }
+        let o = std::fs::read_to_string(&l).map_err(|e| e.to_string())?; std::fs::write(t.join("loadorder.txt"), &o).ok(); std::fs::write(t.join("plugins.txt"), o.lines().map(|l| format!("*{l}\n")).collect::<String>()).ok(); return Ok((setup::open(&d, &t, None, vec![d.clone()], &st), st, vec![])); }
     // only --output is left: everything else has asked on the start page
-    let mut st = out.unwrap_or_default(); if let Some(Ok(s)) = mo2_spot(&pc()) { st.below = s.below(&st.dir); log(&format!("saving to {}, {} mods with faces below", st.dir.display(), st.below.len())); return Ok((s.open(&st), st)); }
+    let mut st = out.unwrap_or_default(); if let Some(Ok(s)) = mo2_spot(&pc()) { st.below = s.below(&st.dir); log(&format!("saving to {}, {} mods with faces below", st.dir.display(), st.below.len())); return Ok((s.open(&st), st, s.mods())); }
     let g = game_folder().ok_or(NO_GAME)?; if let Some(e) = home::wrong_game(&g) { return Err(e); } let lists = home::plain(&g, &pc()); log(&format!("game {}, lists {lists:?}, saving to {}", g.display(), st.dir.display()));
-    Ok((setup::open(&g, &lists.dir, Some(&lists.ini), vec![g.join("Data")], &st), st))
+    Ok((setup::open(&g, &lists.dir, Some(&lists.ini), vec![g.join("Data")], &st), st, vec![]))
 }
 /// Where the log goes: beside the program, or into the user's own folder when Windows protects that place.
 fn log_file() -> &'static Option<PathBuf> {
@@ -214,8 +216,8 @@ fn run() -> eframe::Result {
                 loop { if ask { let _ = tx.send(ui::welcome(s, go.clone(), wrong.take())); ctx.request_repaint(); s = match start.recv() { Ok(s) => s, Err(_) => return }; }
                     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.settle())).unwrap_or_else(|_| Err("Something unexpected went wrong. Details are in NPC Studio log.txt".into())) { Ok(n) => { moved = n; for n in s.notes.drain(..) { log(&n); } break; } Err(e) => { for n in s.notes.drain(..) { log(&n); } log(&format!("the place to save is not ready: {e}")); wrong = Some(e); ask = true; } } }
                 if let Some(g) = game_folder().filter(|_| arg("--spot").is_some()) { s.dir = if s.kind == Kind::Data { g.join("Data") } else { std::env::temp_dir().join("npcstudio pretended mod") }; s.game = g; } /* only the page was pretended */ let _ = tx.send(ui::settled()); if moved > 0 { log(&format!("{moved} people moved to {}", s.dir.display())); } spot = Some(s); }
-            let core = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| open_game(spot.as_ref()))).unwrap_or_else(|_| Err("The load order could not be read. Details are in NPC Studio log.txt.".into())).and_then(|(g, s)| match s.safe.trouble() { Some(t) => Err(t), None => Ok((g, s)) }) {
-                Ok((g, store)) => { let people = people(&g, &store); let parts = g.db.all(b"HDPT").into_iter().filter_map(|k| head_part(&g.db, k)).filter(|h| h.flags & 1 != 0 && h.flags & 8 == 0 && !h.model.is_empty()).collect(); let saved = Mutex::new(store.looks(&g.db)); let again: std::collections::HashMap<Key, Npc> = { let s = saved.lock().unwrap(); store.to_repair().into_iter().filter_map(|k| Some((k, s.get(&k)?.clone()))).collect() }; let faces = npcstudio::faces::counts(&g, &store); let names = npcstudio::places::names(&g.db); let places = people.iter().map(|p| (p.key, npcstudio::places::of_person(&g.db, &store, &names, p.key))).filter(|x| !x.1.is_empty()).collect(); Arc::new(Core { spot, people, faces, places, parts, saved, pending: Mutex::new(again), store, game: g, cache: Cache::default() }) }
+            let core = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| open_game(spot.as_ref()))).unwrap_or_else(|_| Err("The load order could not be read. Details are in NPC Studio log.txt.".into())).and_then(|(g, s, m)| match s.safe.trouble() { Some(t) => Err(t), None => Ok((g, s, m)) }) {
+                Ok((g, store, mods)) => { let people = people(&g, &store); let parts = g.db.all(b"HDPT").into_iter().filter_map(|k| head_part(&g.db, k)).filter(|h| h.flags & 1 != 0 && h.flags & 8 == 0 && !h.model.is_empty()).collect(); let saved = Mutex::new(store.looks(&g.db)); let again: std::collections::HashMap<Key, Npc> = { let s = saved.lock().unwrap(); store.to_repair().into_iter().filter_map(|k| Some((k, s.get(&k)?.clone()))).collect() }; let faces = npcstudio::faces::counts(&g, &store); let names = npcstudio::places::names(&g.db); let places = people.iter().map(|p| (p.key, npcstudio::places::of_person(&g.db, &store, &names, p.key))).filter(|x| !x.1.is_empty()).collect(); let whose = npcstudio::whose::Whose::new(&g, &store, mods); Arc::new(Core { whose, spot, people, faces, places, parts, saved, pending: Mutex::new(again), store, game: g, cache: Cache::default() }) }
                 Err(e) => { let _ = tx.send(Done::Failed(e)); ctx.request_repaint(); return; } };
             log(&format!("loaded {} plugins, {} archives, {} people, {} already in our mod, switched on: {}. problems: {:?} {:?}", core.game.db.plugins.len(), core.game.vfs.archives.len(), core.people.len(), core.saved.lock().unwrap().len(), !core.game.ours_off, core.game.vfs.problems, core.game.db.problems)); let _ = tx.send(Done::Ready(core.clone())); if moved > 0 { let _ = tx.send(ui::moved(moved)); } ctx.request_repaint(); { let (core, tx, ctx) = (core.clone(), tx.clone(), ctx.clone()); std::thread::spawn(move || { let t = std::time::Instant::now(); let hair = Mutex::new(vec![]); let v = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scene::misfits(&core.game, &core.cache, &core.store, &|k, h| if let Some(x) = npcstudio::hairs::other(&core.game, &core.store, k, h) { hair.lock().unwrap().push(x); }))).unwrap_or_default(); let _ = tx.send(Done::Apply(ui::hair_seen(hair.into_inner().unwrap_or_default()))); log(&format!("{} faces hidden by later plugins, looked for {:?}", v.len(), t.elapsed())); if !v.is_empty() { let _ = tx.send(Done::Misfits(v)); ctx.request_repaint(); } }); }
             for _ in 0..3 { let (core, q, tx, ctx) = (core.clone(), q2.clone(), tx.clone(), ctx.clone()); std::thread::spawn(move || loop {

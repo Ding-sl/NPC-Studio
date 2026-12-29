@@ -120,6 +120,8 @@ impl Spot {
     pub fn store(&self) -> Store { let mut s = self.as_seen(); if s.vortex.is_some() { if let Some(d) = Deployed::read(&self.data()) { s.vortex = Some(Arc::new(d)); } } crate::vortex::fill(&mut s, &self.game, &self.lists.dir); if self.mo2.is_some() { s.below = self.below(&s.dir); } s }
     /// MO2's mods with faces, without the one that is saved into.
     pub fn below(&self, dir: &Path) -> Vec<PathBuf> { self.mo2.as_ref().map(|m| setup::face_mods(&m.at.prof, &m.at.mods, &m.at.over, dir)).unwrap_or_default() }
+    /// All of MO2's switched-on mods, highest priority first; empty without MO2.
+    pub fn mods(&self) -> Vec<PathBuf> { self.mo2.as_ref().map(|m| setup::mods_on(&m.at.prof, &m.at.mods, &m.at.over)).unwrap_or_default() }
     /// The same with Vortex's list as it was read the last time.
     fn as_seen(&self) -> Store {
         let ours = self.kind == Kind::Mod; let vortex = self.deployed().filter(|_| ours).cloned();
