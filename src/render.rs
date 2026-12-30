@@ -7,6 +7,15 @@ use std::{collections::HashMap, sync::Arc};
 #[derive(Clone, Copy, PartialEq)]
 pub struct Camera { pub yaw: f32, pub pitch: f32, pub dist: f32, pub pan: [f32; 2] }
 impl Default for Camera { fn default() -> Self { Camera { yaw: 0.38, pitch: 0.02, dist: 60.0, pan: [0.0, 0.0] } } }
+impl Camera {
+    /// From head space to the picture, and where the eye is. `wide`: width of the picture for a height of 1.
+    pub fn matrix(&self, wide: f32) -> (Mat4, Vec3) {
+        let c = Vec3::new(0.0, 2.0, 0.8); let dir = Vec3::new(self.yaw.sin() * self.pitch.cos(), self.yaw.cos() * self.pitch.cos(), self.pitch.sin());
+        let right = Vec3::Z.cross(dir).normalize(); let up = dir.cross(right);
+        let at = c + right * self.pan[0] + up * self.pan[1]; let eye = at + dir * self.dist;
+        (Mat4::perspective_rh_gl(26f32.to_radians(), wide, 1.0, (self.dist + 280.0).max(400.0)) * Mat4::look_at_rh(eye, at, Vec3::Z), eye)
+    }
+}
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Light { Studio, Daylight, Hearth, Night }
 type Raw = Option<Arc<Vec<u8>>>;
@@ -197,10 +206,7 @@ impl Renderer {
         gl.uniform_3_f32_slice(u(self.bg, "c0").as_ref(), &l[8]); gl.uniform_3_f32_slice(u(self.bg, "c1").as_ref(), &l[9]); gl.draw_arrays(glow::TRIANGLES, 0, 3);
         gl.enable(glow::DEPTH_TEST); gl.depth_func(glow::LEQUAL);
         let p = self.prog; gl.use_program(Some(p));
-        let c = Vec3::new(0.0, 2.0, 0.8); let dir = Vec3::new(cam.yaw.sin() * cam.pitch.cos(), cam.yaw.cos() * cam.pitch.cos(), cam.pitch.sin());
-        let right = Vec3::Z.cross(dir).normalize(); let up = dir.cross(right);
-        let at = c + right * cam.pan[0] + up * cam.pan[1]; let eye = at + dir * cam.dist;
-        let mvp = Mat4::perspective_rh_gl(26f32.to_radians(), t.w as f32 / t.h as f32, 1.0, (cam.dist + 280.0).max(400.0)) * Mat4::look_at_rh(eye, at, Vec3::Z);
+        let (mvp, eye) = cam.matrix(t.w as f32 / t.h as f32);
         gl.uniform_matrix_4_f32_slice(u(p, "mvp").as_ref(), false, &mvp.to_cols_array()); gl.uniform_3_f32(u(p, "eye").as_ref(), eye.x, eye.y, eye.z);
         // the key light follows the camera a little so faces stay readable while turning
         let turn = |v: [f32; 3], a: f32| { let (s, c) = (a.sin(), a.cos()); [v[0] * c + v[1] * s, v[1] * c - v[0] * s, v[2]] };
