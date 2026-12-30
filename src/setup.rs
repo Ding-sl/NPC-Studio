@@ -2,7 +2,8 @@
 use crate::{esp::Db, vfs::Vfs};
 use std::{collections::HashSet, path::{Path, PathBuf}};
 
-pub struct Game { pub vfs: Vfs, pub db: Db, pub order: Vec<String>, pub parts_by_name: std::collections::HashMap<String, crate::esp::Key>, /// our plugin exists but is not switched on in the mod manager
+pub struct Game { pub vfs: Vfs, pub db: Db, pub order: Vec<String>, pub parts_by_name: std::collections::HashMap<String, crate::esp::Key>, /// finer versions of the game's own parts, by the name of the part
+    pub high: std::collections::HashMap<String, crate::esp::Key>, /// our plugin exists but is not switched on in the mod manager
     pub ours_off: bool, /// plugins that the mod manager loads after ours
     pub after_ours: Vec<String>, /// names from the game's own list of Creation Club content
     creations: HashSet<String>, /// person -> whose look SkyPatcher gives them in game
@@ -59,7 +60,7 @@ pub fn open(game: &Path, lists: &Path, ini: Option<&Path>, roots: Vec<PathBuf>, 
     let parts_by_name = db.all(b"HDPT").into_iter().map(|k| (db.edid(k).to_ascii_lowercase(), k)).collect();
     let looks_from = crate::skypatch::load(&vfs, &db);
     // people also add their own mods to that file to force them on, so only real Creation Club names count
-    let creations = ccc.iter().map(|s| s.to_ascii_lowercase()).filter(|s| s.starts_with("cc")).collect(); Game { vfs, db, order, parts_by_name, ours_off, after_ours, creations, looks_from }
+    let creations = ccc.iter().map(|s| s.to_ascii_lowercase()).filter(|s| s.starts_with("cc")).collect(); let high = crate::high::find(&db); Game { vfs, db, order, parts_by_name, high, ours_off, after_ours, creations, looks_from }
 }
 /// Folders of the switched-on mods that hold faces, highest priority first, without our own.
 pub fn face_mods(prof: &Path, mods: &Path, over: &Path, ours: &Path) -> Vec<PathBuf> {

@@ -1,5 +1,5 @@
 //! Everyone back to how the mods made them: the line in the list, the question before it, and the way back until it is saved.
-use super::{*, choose::{older, place_of, Step}};
+use super::{*, choose::{older, place_of, Crowd, Step}};
 use npcstudio::chosen::Pick;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -50,18 +50,18 @@ impl App {
         for ((k, base), (pick, look, past)) in r.keys.into_iter().zip(v).zip(r.was) { let had = c.saved.lock().unwrap().get(&k).cloned(); let moved = st.pick_moved(k); self.faced.looks.remove(&(k, place_of(&st.pick(k), older(&c, k))));
             // a face that a later plugin hides stays in the mod, or it would be hidden again
             let next = base.filter(|(n, fix)| moved || match &had { Some(h) => !same_look(h, n), None => *fix && !self.misfits.contains(&k) }).map(|x| x.0);
-            self.wait_for(k, next.clone()); self.forget(gl, k); if next.is_none() && had.is_none() { self.thumbs.insert(k, Thumb::Waiting); self.push(Job::Thumb(k)); } /* one begun before must not stay */ steps.push(Step { key: k, pick, look, after: next.or(had), past, all: true }); }
+            self.wait_for(k, next.clone()); self.forget(gl, k); if next.is_none() && had.is_none() { self.thumbs.insert(k, Thumb::Waiting); self.push(Job::Thumb(k)); } /* one begun before must not stay */ steps.push(Step { key: k, pick, look, after: next.or(had), past, all: Some(Crowd::Reset) }); }
         log(&format!("reset {} people", steps.len())); self.message = Some((true, if steps.len() == 1 { "1 person is back to default.".into() } else { format!("{} people are back to default.", steps.len()) })); if !steps.is_empty() { self.faced.undo.push(steps); } self.faced.past = None; self.group = None; self.dirty = true;
         if let Some(k) = self.target() { self.reopened(k); }
     }
     /// In the bar until it is saved. True when it was pressed.
     pub(super) fn reset_undo(&mut self, ui: &mut Ui) -> bool {
-        let Some(v) = self.faced.undo.iter().rev().find(|v| v.iter().any(|s| s.all)) else { return false }; if self.saving.is_some() { return false; }
-        ui.add(Button::new("Undo reset").min_size(vec2(0.0, 32.0))).on_hover_text(format!("Brings back your changes to {}", finish::people(v.len()))).clicked()
+        let Some(v) = self.faced.undo.iter().rev().find(|v| v.iter().any(|s| s.all.is_some())) else { return false }; if self.saving.is_some() { return false; }
+        let high = v[0].all == Some(Crowd::High); ui.add(Button::new(if high { "Undo high poly" } else { "Undo reset" }).min_size(vec2(0.0, 32.0))).on_hover_text(if high { format!("Back to the heads that {} had before", finish::people(v.len())) } else { format!("Brings back your changes to {}", finish::people(v.len())) }).clicked()
     }
     /// Everyone gets their changes back, except who was changed again since then.
     pub(super) fn reset_revert(&mut self, gl: &glow::Context) {
-        if self.saving.is_some() { return; } let Some(i) = self.faced.undo.iter().rposition(|v| v.iter().any(|s| s.all)) else { return }; let v = self.faced.undo.remove(i); let c = self.core.clone().unwrap(); let later: HashSet<Key> = self.faced.undo[i..].iter().flatten().map(|s| s.key).collect();
+        if self.saving.is_some() { return; } let Some(i) = self.faced.undo.iter().rposition(|v| v.iter().any(|s| s.all.is_some())) else { return }; let v = self.faced.undo.remove(i); let c = self.core.clone().unwrap(); let later: HashSet<Key> = self.faced.undo[i..].iter().flatten().map(|s| s.key).collect();
         let v: Vec<Step> = v.into_iter().filter(|s| !later.contains(&s.key) && match (c.look(s.key), &s.after) { (Some(a), Some(b)) => same_look(&a, b), (None, None) => true, _ => false }).collect(); let open = self.target().filter(|k| v.iter().any(|s| s.key == *k)); self.message = None; self.close_picker(gl); self.back(gl, v); if let Some(k) = open { self.reopened(k); }
     }
 }

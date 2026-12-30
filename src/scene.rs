@@ -5,7 +5,8 @@ use std::sync::Arc;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind { Face, Hair, Skin, Plain }
 #[derive(Clone)]
-pub struct Piece { pub shape: Shape, pub part: Option<HeadPart>, pub kind: Kind, pub tex: [String; 5], pub tint: [f32; 3], pub new: bool, /// what it is replaced with: 2 eyes, 3 hair, 4 beard, 5 scars, 6 brows, 1 the face itself, 0 stays on
+pub struct Piece { pub shape: Shape, pub part: Option<HeadPart>, pub kind: Kind, pub tex: [String; 5], pub tint: [f32; 3], pub new: bool, /// textures it keeps although it is new: (slot in the mesh, file)
+    pub over: Vec<(usize, String)>, /// what it is replaced with: 2 eyes, 3 hair, 4 beard, 5 scars, 6 brows, 1 the face itself, 0 stays on
     pub slot: u32 }
 /// Texture slots: 0 colour, 1 normal, 2 specular, 3 skin tint, 4 detail
 #[derive(Clone)]
@@ -27,7 +28,7 @@ fn piece(shape: Shape, part: Option<HeadPart>, new: bool) -> Piece {
     let t = |i: usize| m.tex.get(i).filter(|t| !t.is_empty()).map(|t| rooted("textures", t)).unwrap_or_default();
     let kind = match m.kind { 4 => Kind::Face, 5 => Kind::Skin, 6 => Kind::Hair, _ => Kind::Plain };
     let msn = m.flags1 & 0x1000 != 0; let f = kind == Kind::Face;
-    Piece { kind, tex: [t(0), t(1), if msn { t(7) } else { String::new() }, if f { t(6) } else { String::new() }, if f { t(3) } else { String::new() }], tint: m.tint.unwrap_or([1.0; 3]), shape, part, new, slot: 0 }
+    Piece { kind, tex: [t(0), t(1), if msn { t(7) } else { String::new() }, if f { t(6) } else { String::new() }, if f { t(3) } else { String::new() }], tint: m.tint.unwrap_or([1.0; 3]), shape, part, new, over: vec![], slot: 0 }
 }
 /// The part's own texture set replaces the mesh's textures: (slot in the mesh, file). Records and meshes number the slots differently.
 pub fn part_textures(db: &Db, n: &Npc, p: &HeadPart) -> Vec<(usize, String)> {
@@ -95,7 +96,7 @@ pub fn load_as(g: &Game, c: &Cache, st: &Store, k: Key, pick: Option<&Pick>, dee
             h.skin = Some((256, Arc::new(rgba(&compose(g, c, &h.npc, &h.race, 256)))));
         }
     }
-    if let Some(r) = face.and_then(|p| p.look()).map(|l| l.race).filter(|r| *r != h.npc.race).and_then(|r| crate::face::race(db, r)) { let name = |r: &Race| if r.name.is_empty() { r.edid.clone() } else { r.name.clone() }; h.notes.push(Note { bad: false, text: format!("This face was made for another race ({}). In game they stay {}, and the skin of the body can differ a little from the face.", name(&r), name(&h.race)) }); }
+    if let Some(r) = face.and_then(|p| p.look()).map(|l| l.race).filter(|r| *r != h.npc.race).and_then(|r| crate::face::race(db, r)) { let name = |r: &Race| if r.name.is_empty() { r.edid.clone() } else { r.name.clone() }; h.notes.push(Note { bad: false, text: format!("This face was made for another race ({}). In game they stay {}{}.", name(&r), name(&h.race), if face.is_some_and(|p| crate::copy::made(&p.from).is_some()) { "" } else { ", and the skin of the body can differ a little from the face" }) }); }
     if let Some(f) = h.pieces.iter().find(|p| p.part.as_ref().is_some_and(|q| q.kind == 1)) {
         let q = f.part.as_ref().unwrap(); let n = f.shape.pos.len(); h.morphable = c.tri(&g.vfs, &q.tris[2]).is_some_and(|t| t.verts.len() == n); h.weighable = c.tri(&g.vfs, &q.tris[1]).is_some_and(|t| t.morphs.get("skinnymorph").is_some_and(|m| m.len() == n));
         if deep && h.exported { if let Some(s) = build_part(g, c, q, &race_morph, &ms, h.npc.weight).and_then(|v| v.into_iter().find(|s| s.pos.len() == n)) { let e: f32 = s.pos.iter().zip(&f.shape.pos).map(|(a, b)| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>()).sum(); h.match_rms = Some((e / n as f32).sqrt()); } }
@@ -228,6 +229,24 @@ pub fn dress(g: &Game, c: &Cache, o: &Head, now: &Npc, prev: Option<&Head>) -> H
     if let Some(p) = prev.filter(|p| p.npc.tints == now.tints) { h.skin = p.skin.clone(); } else if now.tints != o.npc.tints { h.skin = Some((512, Arc::new(rgba(&paint(g, c, o, now, 512))))); }
     h.npc = now.clone(); h
 }
+/// A race always wears its own small pieces, such as the mouth of an orc, whatever the record says. `h`, made for its own race, gets those of the race of `now` in place of its race's, and its look becomes one for that race. False: they wear the same.
+pub fn settle(g: &Game, c: &Cache, now: &Npc, h: &mut Head) -> bool {
+    let db = &g.db; if now.race == h.npc.race { return false; } let Some(r) = race(db, now.race) else { return false }; let own = |r: &Race| -> Vec<HeadPart> { r.sex[now.female as usize].parts.iter().filter_map(|x| head_part(db, x.1)).filter(|p| p.kind == 0 && !p.model.is_empty() && p.model != "meshes\\").collect() };
+    let (theirs, mine) = (own(&h.race), own(&r)); let on = |h: &Head, k: Key| h.pieces.iter().any(|p| p.part.as_ref().is_some_and(|q| q.key == k)); let mut add: Vec<HeadPart> = mine.iter().filter(|p| !on(h, p.key)).cloned().collect();
+    // brows and the like that only the race of `now` has by itself: a part that shows nothing keeps them off, and without one they are really there
+    let have: Vec<u32> = parts(db, &h.npc, &h.race).iter().map(|p| p.kind).collect(); let mut none = vec![]; for p in r.sex[now.female as usize].parts.iter().filter_map(|x| head_part(db, x.1)).filter(|p| p.kind > 1 && !have.contains(&p.kind) && !p.model.is_empty() && p.model != "meshes\\") { match empty(db, p.kind, now.race, now.female) { Some(k) => none.push(k), None => add.push(p) } } let off: Vec<Key> = theirs.iter().map(|p| p.key).filter(|k| !mine.iter().any(|p| p.key == *k) && !h.npc.parts.contains(k)).collect(); if add.is_empty() && off.is_empty() && none.is_empty() { return false; }
+    let (_, ms) = morphs(db, &h.npc, &h.race); let gone: Vec<Shape> = h.pieces.iter().filter(|p| p.part.as_ref().is_some_and(|q| off.contains(&q.key))).map(|p| p.shape.clone()).collect(); h.pieces.retain(|p| p.part.as_ref().is_none_or(|q| !off.contains(&q.key)));
+    let skin = h.pieces.iter().find(|p| p.part.as_ref().is_some_and(|q| q.kind == 1)).and_then(|q| { let b = build_part(g, c, q.part.as_ref().unwrap(), &h.race_morph, &ms, h.npc.weight)?.into_iter().find(|s| s.pos.len() == q.shape.pos.len())?; Some(Moved::new(&q.shape, &b.pos, &q.shape.pos)) });
+    for p in &add { for mut q in built(g, c, &h.npc, &h.race, p, &h.race_morph, &ms) { /* the mouth of another race is as large as their jaw: it gets the size and place of the one that was there */ if let Some(o) = gone.first().filter(|_| p.kind == 0) { fit(&mut q.shape, o); } else if let Some(m) = &skin { m.carry(&mut q.shape, true); } q.slot = p.kind; h.pieces.push(q); } }
+    let mut n = crate::chosen::graft(db, now, &h.npc); n.parts.retain(|k| !off.contains(k)); n.parts.extend(none); h.npc = n; true
+}
+/// Move and scale a piece into the box around another. A much wider one has tusks at its sides: it goes further in, so that they stay behind the lips.
+fn fit(s: &mut Shape, to: &Shape) {
+    let see = |s: &Shape, p: [f32; 3]| s.view.map(|m| m.apply(p.into()).to_array()).unwrap_or(p); let span = |s: &Shape| { let mut b = [[f32::MAX; 3], [f32::MIN; 3]]; for p in &s.pos { let q = see(s, *p); for k in 0..3 { b[0][k] = b[0][k].min(q[k]); b[1][k] = b[1][k].max(q[k]); } } b }; if s.pos.is_empty() || to.pos.is_empty() { return; }
+    let (a, mut b) = (span(s), span(to)); if a[1][0] - a[0][0] > (b[1][0] - b[0][0]) * 1.15 { let (m, w) = ((b[0][0] + b[1][0]) / 2.0, (b[1][0] - b[0][0]) * 0.35); b[0][0] = m - w; b[1][0] = m + w; let d = (b[1][1] - b[0][1]) * 0.2; b[0][1] -= d; b[1][1] -= d; } let back = s.view.map(|m| m.inverse()); for i in 0..s.pos.len() { let q = see(s, s.pos[i]); let r = [0, 1, 2].map(|k| b[0][k] + (q[k] - a[0][k]) * (b[1][k] - b[0][k]) / (a[1][k] - a[0][k]).max(1e-4)); s.pos[i] = back.as_ref().map(|m| m.apply(r.into()).to_array()).unwrap_or(r); }
+}
+/// The game's own part of this kind that shows nothing, if this race has one.
+fn empty(db: &Db, kind: u32, r: Key, female: bool) -> Option<Key> { db.all(b"HDPT").into_iter().take_while(|k| k.plugin == 0).filter_map(|k| head_part(db, k)).find(|p| p.kind == kind && p.flags & 8 == 0 && p.flags & if female { 4 } else { 2 } != 0 && p.extra.is_empty() && (p.model.is_empty() || p.model == "meshes\\") && allowed(db, p, r)).map(|p| p.key) }
 /// Saved only so that a later plugin does not hide the face: the look is exactly what one of their mods gives them, nothing was edited.
 /// With `waiting` the look is not saved yet; one that the last plugin gives anyway is then a reset, not a fix.
 pub fn only_fixed(db: &Db, st: &Store, k: Key, n: &Npc, waiting: bool) -> bool {
@@ -258,7 +277,7 @@ pub fn paint(g: &Game, c: &Cache, o: &Head, now: &Npc, size: usize) -> Vec<[f32;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::*; use crate::nif::Xf;
     fn shape(pos: Vec<[f32; 3]>, tris: Vec<[u16; 3]>) -> Shape { let mut n = crate::nif::Shape::bare(); n.pos = pos; n.tris = tris; n }
     /// A flat skin facing the viewer, 9 by 9 points.
     fn skin(z: impl Fn(f32, f32) -> f32) -> Shape { let p = |i: usize| (i % 9) as f32 * 0.5 - 2.0; let pos = (0..81).map(|i| [p(i), p(i / 9), z(p(i), p(i / 9))]).collect(); let tris = (0..64).flat_map(|i| { let a = (i / 8 * 9 + i % 8) as u16; [[a, a + 1, a + 9], [a + 1, a + 10, a + 9]] }).collect(); shape(pos, tris) }
@@ -266,6 +285,8 @@ mod tests {
         let (a, b) = (skin(|_, _| 0.0), skin(|_, _| 2.0)); let m = Moved::new(&a, &a.pos, &b.pos); let mut brow = shape(vec![[0.5, 0.5, 0.2], [1.0, 0.0, -0.3]], vec![]); m.carry(&mut brow, true); assert!((brow.pos[0][2] - 2.2).abs() < 1e-3 && (brow.pos[1][2] - 2.05).abs() < 1e-3, "{:?}", brow.pos);
         let same = Moved::new(&a, &a.pos, &a.pos); let mut p = shape(vec![[0.5, 0.5, -0.3]], vec![]); same.carry(&mut p, false); assert_eq!((p.pos[0], same.far()), ([0.5, 0.5, -0.3], 0.0)); assert!((m.far() - 2.0).abs() < 1e-4);
     }
+    #[test] fn there_and_back() { use glam::{Mat3, Vec3}; let x = Xf { r: Mat3::from_rotation_z(0.7) * Mat3::from_rotation_x(-0.3), t: Vec3::new(3.0, -2.0, 120.0), s: 1.5 }; let p = Vec3::new(1.0, 2.0, 3.0); assert!((x.inverse().apply(x.apply(p)) - p).length() < 1e-3);
+        let to = shape(vec![[0.0, 0.0, 100.0], [2.0, 4.0, 101.0]], vec![]); let mut s = shape(vec![[-1.0, 0.0, 0.0], [1.0, 1.0, 9.0], [0.0, 0.5, 4.5]], vec![]); s.view = Some(x); fit(&mut s, &to); let v: Vec<Vec3> = s.pos.iter().map(|p| x.apply((*p).into())).collect(); for k in 0..3 { let (a, b) = (v.iter().map(|p| p[k]).fold(f32::MAX, f32::min), v.iter().map(|p| p[k]).fold(f32::MIN, f32::max)); assert!((a - to.pos[0][k]).abs() < 1e-3 && (b - to.pos[1][k]).abs() < 1e-3); } }
     #[test] fn eyes_go_into_their_sockets() {
         let pair = |x: f32, r: f32| shape([-1.0, 1.0].iter().flat_map(|s| [-1.0f32, 1.0].map(|e| [s * x + e * r, e * r, e * r])).collect(), vec![]); let mut a = pair(3.0, 0.8); assert!(Moved::eyes(&mut a, &pair(3.5, 1.0))); for (a, b) in a.pos.iter().zip(&pair(3.5, 1.0).pos) { assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-4)); }
         let was = a.pos.clone(); assert!(!Moved::eyes(&mut a, &pair(9.0, 1.0)) && !Moved::eyes(&mut a, &pair(3.5, 3.0)) && !Moved::eyes(&mut a, &shape(vec![[1.0, 0.0, 0.0]], vec![]))); assert_eq!(a.pos, was);

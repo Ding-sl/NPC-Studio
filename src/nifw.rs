@@ -157,7 +157,7 @@ fn copy(d: &mut Doc, p: &Part, bones: &[(String, i32)], face: i32) -> Option<i32
         if let Some(i) = patch_part { let b = &mut d.blocks[i].1; let n = geti(b, 4)? as usize; let st = geti(b, 8)? as usize; if n >= nv * st && st >= 12 { w(b.get_mut(20..)?, st)?; } }
     }
     // some hair mods leave the size empty, which can make the game cull the hair
-    if nv > 0 && (moved || p.fresh && f32::from_le_bytes(v.get(h + 12..h + 16)?.try_into().ok()?) <= 0.0) { let (mut a, mut z) = ([f32::MAX; 3], [f32::MIN; 3]); for q in p.pos { for k in 0..3 { a[k] = a[k].min(q[k]); z[k] = z[k].max(q[k]); } } let c = [0, 1, 2].map(|k| (a[k] + z[k]) / 2.0); let r = p.pos.iter().map(|q| (0..3).map(|k| (q[k] - c[k]).powi(2)).sum::<f32>()).fold(0.0, f32::max).sqrt(); for (k, x) in [c[0], c[1], c[2], r].iter().enumerate() { v.get_mut(h + k * 4..h + k * 4 + 4)?.copy_from_slice(&x.to_le_bytes()); } }
+    if nv > 0 && (moved || p.fresh && { let f = |i: usize| Some(f32::from_le_bytes(v.get(h + i * 4..h + i * 4 + 4)?.try_into().ok()?)); let (c, r) = ([f(0)?, f(1)?, f(2)?], f(3)?); /* too small, too */ r <= 0.0 || p.pos.iter().any(|q| (0..3).map(|k| (q[k] - c[k]).powi(2)).sum::<f32>().sqrt() > r + 0.5) }) { let (mut a, mut z) = ([f32::MAX; 3], [f32::MIN; 3]); for q in p.pos { for k in 0..3 { a[k] = a[k].min(q[k]); z[k] = z[k].max(q[k]); } } let c = [0, 1, 2].map(|k| (a[k] + z[k]) / 2.0); let r = p.pos.iter().map(|q| (0..3).map(|k| (q[k] - c[k]).powi(2)).sum::<f32>()).fold(0.0, f32::max).sqrt(); for (k, x) in [c[0], c[1], c[2], r].iter().enumerate() { v.get_mut(h + k * 4..h + k * 4 + 4)?.copy_from_slice(&x.to_le_bytes()); } }
     d.blocks[me].1 = v; Some(me as i32)
 }
 fn retexture(b: &[u8], c: &[(usize, String)]) -> Option<Vec<u8>> {

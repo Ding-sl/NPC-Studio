@@ -21,7 +21,7 @@ pub struct Version { /// the mod in words: its folder in MO2, or the archive's n
 pub fn asked(db: &Db, n: &Npc) -> Option<BTreeSet<String>> { let r = race(db, n.race)?; Some(parts(db, n, &r).iter().filter(|p| !p.model.is_empty() && p.model != "meshes\\").map(|p| p.edid.to_ascii_lowercase()).collect()) }
 fn worn(n: &nif::Nif) -> BTreeSet<String> { n.shapes.iter().filter(|s| !s.hidden).map(|s| s.name.to_ascii_lowercase()).collect() }
 impl Source {
-    pub fn read(&self, g: &Game, f: &str) -> Option<Vec<u8>> { match self { Source::Folder(r) => crate::vortex::find(r, f, g.vfs.notes).and_then(|p| std::fs::read(p).ok()), Source::Archive(i) => g.vfs.archives.get(*i)?.read(f), Source::Made(m) => Some(if f.starts_with("textures") { m.skin.clone() } else { m.mesh.clone() }) } }
+    pub fn read(&self, g: &Game, f: &str) -> Option<Vec<u8>> { match self { Source::Folder(r) => crate::vortex::find(r, f, g.vfs.notes).and_then(|p| std::fs::read(p).ok()), Source::Archive(i) => g.vfs.archives.get(*i)?.read(f), Source::Made(m) => if f.starts_with("textures") { m.skin.read() } else { m.mesh.read() } } }
     /// Does a plugin come with this mod?
     fn holds(&self, g: &Game, plugin: &str) -> bool { match self { Source::Folder(r) => crate::vortex::find(r, plugin, g.vfs.notes).is_some(), Source::Archive(i) => g.vfs.archives.get(*i).and_then(|a| a.path.file_stem()).is_some_and(|s| { let s = s.to_string_lossy().to_ascii_lowercase(); plugin.to_ascii_lowercase().rsplit_once('.').is_some_and(|p| p.0 == s) }), Source::Made(_) => false } }
 }

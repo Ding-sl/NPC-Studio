@@ -6,11 +6,14 @@ use std::collections::HashMap;
 #[path = "finish.rs"] mod finish;
 #[path = "walk.rs"] mod walk;
 #[path = "reset.rs"] mod reset;
+#[path = "crowd.rs"] mod crowd;
 #[path = "notices.rs"] mod notices;
 #[path = "picks.rs"] mod picks;
 #[path = "choose.rs"] mod choose;
 #[path = "group.rs"] mod grouping;
 #[path = "shelf.rs"] mod shelf;
+#[path = "copying.rs"] mod copying;
+#[path = "finer.rs"] mod finer;
 #[path = "letters.rs"] mod letters;
 #[path = "start.rs"] mod start;
 #[path = "welcome.rs"] mod welcome;
@@ -76,9 +79,9 @@ struct Open { key: Key, person: Person, orig: Arc<Head>, orig_drawn: Drawn, head
 pub struct App {
     fav: picks::Favorites, /// in our mod or on the way there without having been edited: a plugin was hiding their face
     fixed: HashSet<Key>, /// people with something to take back
-    edited: HashSet<Key>, reset: Option<reset::Reset>, /// the faces of one person side by side, and the restyling of a whole group; while one is open it takes the place of the big preview and the right panel
+    edited: HashSet<Key>, reset: Option<reset::Reset>, crowd: Option<crowd::Many>, /// the faces of one person side by side, and the restyling of a whole group; while one is open it takes the place of the big preview and the right panel
     choose: Option<choose::Choose>, faced: choose::Faced, group: Option<grouping::Group>, /// RaceMenu presets, and the sliders RaceMenu's mods add once they were read
-    shelf: Option<shelf::Shelf>, sliders: Option<Arc<npcstudio::preset::Sliders>>,
+    shelf: Option<shelf::Shelf>, copying: Option<copying::Copying>, finer: finer::Finer, sliders: Option<Arc<npcstudio::preset::Sliders>>,
     rx: mpsc::Receiver<Done>, tx: mpsc::Sender<Done>, queue: Arc<Queue>, core: Option<Arc<Core>>, error: Option<String>, r: Renderer, target: Option<(Target, TextureId)>,
     thumbs: HashMap<Key, Thumb>, ready: Vec<(Key, Box<Head>, Files)>, choices: Vec<(u32, usize, Box<Head>, Files, bool)>, open: Option<Open>, picker: Option<Picker>, gen: u32, palette: Option<u16>, tab: Tab, /// only show parts from this mod in the pickers
     part_mod: Option<String>, /// people whose face a later plugin hides
@@ -177,7 +180,7 @@ fn tint(n: &mut Npc, m: &TintMask, db: &npcstudio::esp::Db) -> usize { if let So
 impl App {
     pub fn new(cc: &eframe::CreationContext, rx: mpsc::Receiver<Done>, tx: mpsc::Sender<Done>, queue: Arc<Queue>) -> Result<App, String> {
         style(&cc.egui_ctx); let gl = cc.gl.as_ref().ok_or("There is no OpenGL.")?; let r = Renderer::new(gl).inspect_err(|e| log(e))?; log(&format!("graphics: {}", r.about));
-        Ok(App { fav: Default::default(), r, rx, tx, queue, core: None, error: None, target: None, thumbs: HashMap::new(), ready: vec![], choices: vec![], open: None, picker: None, gen: 0, palette: None, tab: Tab::Look, part_mod: arg("--mod"), misfits: vec![], loading: None, cam: Camera::default(), cam_to: Camera::default(), light: Light::Studio, search: arg("--search").unwrap_or_default(), who: Who::People, home: None, list: vec![], dirty: true, homes: vec![], menu: Default::default(), drawn_state: None, compare: false, saving: None, message: None, closing: false, close_after: false, ctx: cc.egui_ctx.clone(), finish: None, sent: HashMap::new(), session: HashSet::new(), shot: arg("--shot").map(|s| (s, 0)), start: std::time::Instant::now(), letters: Default::default(), zoom: 1.0, stumbles: 0, placed: false, front: if greets() { welcome::Front::Looking } else { welcome::Front::Gone }, welcome: None, outside: None, looking: false, looked: None, needs: None, walk: 0, follow: false, scrolled: 0.0, faceless: HashSet::new(), held_mod: None, notices: vec![], hushed: vec![], fixed: HashSet::new(), edited: HashSet::new(), reset: None, choose: None, faced: Default::default(), group: None, shelf: None, sliders: None })
+        Ok(App { crowd: None, fav: Default::default(), copying: None, finer: Default::default(), r, rx, tx, queue, core: None, error: None, target: None, thumbs: HashMap::new(), ready: vec![], choices: vec![], open: None, picker: None, gen: 0, palette: None, tab: Tab::Look, part_mod: arg("--mod"), misfits: vec![], loading: None, cam: Camera::default(), cam_to: Camera::default(), light: Light::Studio, search: arg("--search").unwrap_or_default(), who: Who::People, home: None, list: vec![], dirty: true, homes: vec![], menu: Default::default(), drawn_state: None, compare: false, saving: None, message: None, closing: false, close_after: false, ctx: cc.egui_ctx.clone(), finish: None, sent: HashMap::new(), session: HashSet::new(), shot: arg("--shot").map(|s| (s, 0)), start: std::time::Instant::now(), letters: Default::default(), zoom: 1.0, stumbles: 0, placed: false, front: if greets() { welcome::Front::Looking } else { welcome::Front::Gone }, welcome: None, outside: None, looking: false, looked: None, needs: None, walk: 0, follow: false, scrolled: 0.0, faceless: HashSet::new(), held_mod: None, notices: vec![], hushed: vec![], fixed: HashSet::new(), edited: HashSet::new(), reset: None, choose: None, faced: Default::default(), group: None, shelf: None, sliders: None })
     }
     /// The window is made for at least ROOM. On a smaller or strongly magnified screen everything gets a little smaller instead of being cut off.
     fn fit(&mut self, ctx: &Context) {
@@ -225,7 +228,7 @@ impl App {
                 let mut max = [0; 4]; if let Some(t) = h.pieces.iter().find_map(|p| p.part.as_ref().filter(|q| q.kind == 1)).and_then(|q| c.cache.tri(&c.game.vfs, &q.tris[2])) { for m in t.morphs.keys() { for i in [0, 2, 3] { if let Some(n) = m.strip_prefix(&PRESETS[i].to_ascii_lowercase()).and_then(|n| n.parse::<u32>().ok()) { max[i] = max[i].max(n); } } } }
                 let mut colors: Vec<(Key, [f32; 3])> = h.race.sex[h.npc.female as usize].hair_colors.iter().filter_map(|k| color(&c.game.db, *k).map(|c| (*k, c))).collect(); colors.sort_by(|a, b| a.1.iter().sum::<f32>().total_cmp(&b.1.iter().sum()).then(a.0.cmp(&b.0))); colors.dedup_by_key(|c| c.0);
                 let mut now = h.npc.clone(); now.sliders.resize(19, 0.0); self.open = Some(Open { key: k, person, now, orig, orig_drawn, head: *h, drawn, undo: self.faced.past.take().filter(|p| p.0 == k).map(|p| p.1).unwrap_or_default(), redo: vec![], before: None, max, colors }); self.drawn_state = None; if let Some(h) = held { self.reopen(gl, h); }
-                if let Some(s) = arg("--pick").filter(|_| first) { let s = match s.as_str() { "beard" => Slot::Part(4), "brows" => Slot::Part(6), "eyes" => Slot::Part(2), "scars" => Slot::Part(5), "paint" => Slot::Paint(7), _ => Slot::Part(3) }; self.open_picker(gl, s); } if first && arg("--tab").as_deref() == Some("shape") { self.tab = Tab::Shape; } if first && arg("--faces").is_some() { self.open_choose(gl); } if first && arg("--presets").is_some() { self.open_shelf(gl); } }
+                if let Some(s) = arg("--pick").filter(|_| first) { let s = match s.as_str() { "beard" => Slot::Part(4), "brows" => Slot::Part(6), "eyes" => Slot::Part(2), "scars" => Slot::Part(5), "paint" => Slot::Paint(7), _ => Slot::Part(3) }; self.open_picker(gl, s); } if first && arg("--tab").as_deref() == Some("shape") { self.tab = Tab::Shape; } if first && arg("--faces").is_some() { self.open_choose(gl); } if first && arg("--presets").is_some() { self.open_shelf(gl); } if first && arg("--copy").is_some() { self.faced.copy = true; } if first && arg("--high").is_some() { if let Some(k) = self.target() { self.make_finer(k); } } }
         } }
         let t0 = std::time::Instant::now();
         while t0.elapsed().as_millis() < 9 { // previews are drawn a few at a time so the window stays smooth
@@ -238,8 +241,8 @@ impl App {
     fn refilter(&mut self) {
         let Some(c) = &self.core else { return }; let q = self.search.to_lowercase(); let w: Vec<&str> = q.split_whitespace().collect(); let (s, p) = (c.saved.lock().unwrap(), c.pending.lock().unwrap());
         self.fixed = s.iter().filter(|x| !p.contains_key(x.0)).map(|x| (x, false)).chain(p.iter().map(|x| (x, true))).filter(|((k, n), w)| scene::only_fixed(&c.game.db, &c.store, **k, n, *w)).map(|x| *x.0.0).collect(); let fixed = &self.fixed;
-        self.edited = s.iter().filter(|x| !p.contains_key(x.0)).chain(p.iter()).filter(|(k, n)| !fixed.contains(k) && !App::is_back(c, **k, n) && !self.faced.undo.iter().flatten().any(|s| s.all && s.key == **k && s.after.as_ref().is_some_and(|a| same_look(a, n)))).map(|x| *x.0).collect();
-        let who = self.who; let shown = |x: &Person| match who { Who::Everyone => true, Who::People => x.named && x.unique, Who::Edited => (s.contains_key(&x.key) || p.contains_key(&x.key)) && !fixed.contains(&x.key), Who::Fixed => fixed.contains(&x.key) };
+        self.edited = s.iter().filter(|x| !p.contains_key(x.0)).chain(p.iter()).filter(|(k, n)| !fixed.contains(k) && !App::is_back(c, **k, n) && !self.faced.undo.iter().flatten().any(|s| s.all == Some(choose::Crowd::Reset) && s.key == **k && s.after.as_ref().is_some_and(|a| same_look(a, n)))).map(|x| *x.0).collect();
+        let who = self.who; let fit = self.copying.as_ref().map(|c| &c.fit); let shown = |x: &Person| fit.is_none_or(|f| f.contains(&x.key)) && match who { Who::Everyone => true, Who::People => x.named && x.unique, Who::Edited => (s.contains_key(&x.key) || p.contains_key(&x.key)) && !fixed.contains(&x.key), Who::Fixed => fixed.contains(&x.key) };
         let choice = |k: &Key| c.faces.get(k).is_some_and(|v| v.len() > 1); let hair = self.menu.wear(c, &p, &s); let found = |x: &Person| w.iter().all(|y| x.search.contains(y)); let mut m: HashMap<Home, (usize, usize)> = HashMap::new(); // everyone behind an entry, and those the search leaves: that is what a click on it shows
         for (i, x) in c.people.iter().enumerate().filter(|(_, x)| shown(x)) { let hit = found(x) as usize; let mut add = |h: Home| { let n = m.entry(h).or_default(); n.0 += 1; n.1 += hit; }; add(Home::Adds(group(x).into())); if let Some(f) = &x.face { add(Home::Faces(f.clone())); } if choice(&x.key) { add(Home::Choice); } if let Some(h) = hair.get(i) { add(Home::Hair(*h)); } for p in c.places.get(&x.key).into_iter().flatten() { add(Home::Place(p.0.clone())); } }
         let mut v: Vec<(Home, usize)> = m.iter().filter(|(h, n)| !matches!(h, Home::Place(_)) || n.0 > 3 || self.home.as_ref() == Some(*h)).map(|(h, n)| (h.clone(), n.0)).collect();
@@ -254,14 +257,15 @@ impl App {
     // ---- left side ----
     fn gallery(&mut self, ui: &mut Ui, gl: &glow::Context) {
         let c = self.core.clone().unwrap();
+        let before = self.copying.is_some(); if before && !self.copying_head(ui) { return; } let copying = self.copying.is_some();
         ui.add_space(6.0); if ui.add(TextEdit::singleline(&mut self.search).hint_text("Search name, race or mod").desired_width(f32::INFINITY).margin(vec2(10.0, 8.0))).changed() { self.dirty = true; let l = &mut self.letters; l.need(&self.search); }
         ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 4.0; for (w, n) in [(Who::People, "Named people"), (Who::Everyone, "Everyone"), (Who::Edited, "Edited"), (Who::Fixed, "Fixed")] { if w == Who::Fixed && self.fixed.is_empty() && self.who != w { continue; } if chip(ui, self.who == w, n) { self.who = w; self.dirty = true; } } });
         self.filter(ui);
         { static MO2: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); if start::way(&c) == By::Other && *MO2.get_or_init(mo2_running) { ui.add_space(4.0); banner(ui, WARN, "Not started from MO2, so your MO2 mods are not shown."); } }
         if self.dirty { self.refilter(); }
-        self.group_line(ui); self.reset_line(ui);
+        if !copying { self.group_line(ui); self.crowd_line(ui); self.reset_line(ui); }
         if self.list.is_empty() { ui.add_space(24.0); if self.who == Who::Edited && self.search.trim().is_empty() && (self.home.is_none() || self.edited.is_empty()) { ui.label("Nobody is edited."); } else if self.who == Who::Fixed && self.search.trim().is_empty() && self.home.is_none() { ui.label("Nobody's face had to be fixed."); } else { ui.label(if self.search.trim().is_empty() { if matches!(self.home, Some(Home::Hair(Some(_)))) { "Nobody here wears this hair." } else { "There is nobody here." } } else { "Nobody matches that search." }); if self.home.is_some() && !self.search.trim().is_empty() && ui.button("Clear the search").clicked() { self.search.clear(); self.dirty = true; } if self.who != Who::Edited && matches!(self.home, Some(Home::Hair(_))) && self.search.trim().is_empty() && !self.edited.is_empty() && ui.button("Show edited people").clicked() { self.who = Who::Edited; self.unfilter(); } /* new hair is what took them off this list */ if self.home.is_some() && ui.button("Remove the filter").clicked() { self.unfilter(); } if self.who == Who::People && ui.button("Search everyone").clicked() { self.who = Who::Everyone; self.dirty = true; } } return; }
-        let (cols, cell) = grid(ui); let rows = self.list.len().div_ceil(cols); let mut pick = None; let mut ask = vec![]; let sel = self.loading.or(self.open.as_ref().map(|o| o.key)); let (saved, pend): (HashSet<Key>, HashSet<Key>) = (c.saved.lock().unwrap().keys().copied().collect(), c.pending.lock().unwrap().keys().copied().collect());
+        let (cols, cell) = grid(ui); let rows = self.list.len().div_ceil(cols); let mut pick = None; let mut ask = vec![]; let sel = match &self.copying { Some(c) => c.marked(), None => self.loading.or(self.open.as_ref().map(|o| o.key)) }; let (saved, pend): (HashSet<Key>, HashSet<Key>) = (c.saved.lock().unwrap().keys().copied().collect(), c.pending.lock().unwrap().keys().copied().collect());
         let mut area = ScrollArea::vertical().auto_shrink(false); if let Some(y) = self.follow(ui, cols, cell.y) { area = area.vertical_scroll_offset(y); }
         let out = area.show_rows(ui, cell.y, rows, |ui, range| for row in range { ui.horizontal(|ui| for i in row * cols..((row + 1) * cols).min(self.list.len()) {
             let p = &c.people[self.list[i]]; let t = self.thumbs.get(&p.key); if t.is_none() { ask.push(p.key); }
@@ -271,7 +275,7 @@ impl App {
         // scrolled past before they were drawn: forget the oldest requests
         { let mut q = self.queue.jobs.lock().unwrap(); while q.len() > 80 { let Some(i) = q.iter().position(|j| matches!(j, Job::Thumb(_))) else { break }; if let Job::Thumb(k) = q.remove(i) { self.thumbs.remove(&k); } } }
         for k in ask.into_iter().rev() { self.thumbs.insert(k, Thumb::Waiting); self.push(Job::Thumb(k)); }
-        if let Some(k) = pick { self.choose(k); } let _ = gl;
+        if before && !copying { self.follow = true; ui.ctx().request_repaint(); } /* the list has its full length only from the next frame on */ if let Some(k) = pick { if copying { self.copy_from(k); } else { self.choose(k); } } let _ = gl;
     }
     fn options(&self, slot: Slot) -> Vec<(What, String)> {
         let (c, o) = (self.core.as_ref().unwrap(), self.open.as_ref().unwrap()); let db = &c.game.db;
@@ -285,7 +289,7 @@ impl App {
             Slot::Paint(kind) => { let mut v: Vec<(What, String)> = layers(o, kind).iter().map(|m| (What::Layer(m.index), pretty(m.file.rsplit('\\').next().unwrap_or("").trim_end_matches(".dds")))).collect(); v.sort_by(|a, b| natural(&a.1).cmp(&natural(&b.1))); v.insert(0, (What::None, "None".into())); v }
         }
     }
-    fn open_picker(&mut self, gl: &glow::Context, slot: Slot) { self.close_picker(gl); self.close_shelf(gl); let options = self.options(slot); self.gen += 1; let n = options.len(); let game = &self.core.as_ref().unwrap().game; let db = &game.db;
+    fn open_picker(&mut self, gl: &glow::Context, slot: Slot) { self.close_picker(gl); self.close_shelf(gl); self.close_copying(); let options = self.options(slot); self.gen += 1; let n = options.len(); let game = &self.core.as_ref().unwrap().game; let db = &game.db;
         let from: Vec<String> = options.iter().map(|o| if let What::Part(k) = o.0 { origin(game, &db.plugins[k.plugin as usize].name) } else { String::new() }).collect();
         let group: Vec<String> = options.iter().zip(&from).map(|(o, f)| match o.0 { What::Part(k) if game.official(&db.plugins[k.plugin as usize].name) => SKYRIM.into(), _ => f.clone() }).collect(); let mut m: HashMap<&String, usize> = HashMap::new(); for (f, o) in group.iter().zip(&options) { if !f.is_empty() && o.1 != "None" { *m.entry(f).or_default() += 1; } } let mut mods: Vec<(String, usize)> = m.into_iter().map(|(a, b)| (a.clone(), b)).collect(); mods.sort_by_key(|x| (x.0 != SKYRIM, x.0.to_lowercase()));
         // a word that starts every name of a mod says nothing: leave it off
@@ -400,7 +404,7 @@ impl App {
         }
     }
     fn closing(&mut self, ctx: &Context) {
-        if self.resetting() { if ctx.input(|i| i.viewport().close_requested()) { ctx.send_viewport_cmd(ViewportCommand::CancelClose); } return; }
+        if self.resetting() || self.converting() { if ctx.input(|i| i.viewport().close_requested()) { ctx.send_viewport_cmd(ViewportCommand::CancelClose); } return; }
         let n = self.core.as_ref().map(|c| c.pending.lock().unwrap().len()).unwrap_or(0);
         if ctx.input(|i| i.viewport().close_requested()) && (n > 0 || self.saving.is_some()) && self.shot.is_none() { ctx.send_viewport_cmd(ViewportCommand::CancelClose); self.closing = true; }
         if !self.closing { return; } let mut stay = false; let busy = self.saving.is_some();
@@ -488,21 +492,21 @@ impl App {
     fn draw(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let gl = frame.gl().unwrap().clone(); { let x = ui.ctx().clone(); self.fit(&x); if self.letters.renew() { x.set_fonts(fonts(self.letters.more())); } } self.receive(&gl, frame); if self.saving.is_some() { ui.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Key { .. }))); }
         // while the question about closing is up, keys are for it alone
-        if self.reset.is_some() && !self.closing { if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key_::Escape)) && !self.resetting() { self.reset = None; } ui.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Text(_) | Event::Paste(_)) && !matches!(e, Event::Key { key, .. } if !matches!(key, Key_::Tab | Key_::Enter | Key_::Space)))); }
+        if (self.reset.is_some() || self.crowd.is_some()) && !self.closing { if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key_::Escape)) && !self.resetting() && !self.converting() { self.reset = None; self.crowd = None; } ui.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Text(_) | Event::Paste(_)) && !matches!(e, Event::Key { key, .. } if !matches!(key, Key_::Tab | Key_::Enter | Key_::Space)))); }
         if self.closing { if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key_::Escape)) { self.closing = false; self.close_after = false; } ui.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Text(_) | Event::Paste(_)) && !matches!(e, Event::Key { key, .. } if !matches!(key, Key_::Tab | Key_::Enter | Key_::Space)))); }
         if self.core.is_none() {
             self.starting(ui, frame);
         } else if self.finish.is_some() { self.finish_screen(ui);
         } else {
             if !self.notices.is_empty() { self.look_outside(); } let grid = self.group.as_ref().is_some_and(|g| g.grid()); if !grid { self.step_keys(ui); } self.bar(ui, &gl); let grid = grid && self.group.is_some(); let shelf = self.shelf.is_some() && self.target().is_some() && self.choose.is_none(); let choosing = self.picker.is_some() && self.open.is_some();
-            if !grid { Panel::left("people").resizable(true).default_size(352.0).size_range(240.0..=620.0).frame(Frame::new().fill(if choosing || shelf { Color32::from_rgb(31, 37, 42) } else { PANEL }).inner_margin(Margin::symmetric(12, 6))).show(ui, |ui| if choosing { ui.add_enabled_ui(self.saving.is_none(), |ui| self.choosing(ui, &gl, frame)); } else if shelf { ui.add_enabled_ui(self.saving.is_none(), |ui| self.shelf_view(ui, &gl)); } else { self.gallery(ui, &gl) }); }
+            if !grid { Panel::left("people").resizable(true).default_size(352.0).size_range(240.0..=620.0).frame(Frame::new().fill(if choosing || shelf || self.copying.is_some() { Color32::from_rgb(31, 37, 42) } else { PANEL }).inner_margin(Margin::symmetric(12, 6))).show(ui, |ui| if choosing { ui.add_enabled_ui(self.saving.is_none(), |ui| self.choosing(ui, &gl, frame)); } else if shelf { ui.add_enabled_ui(self.saving.is_none(), |ui| self.shelf_view(ui, &gl)); } else { self.gallery(ui, &gl) }); }
             if self.choose.is_some() { self.choose_side(ui, &gl, frame); self.choose_view(ui, &gl, frame); } else if grid { self.group_side(ui, &gl, frame); self.group_view(ui, &gl, frame); } else {
             if self.open.is_some() { Panel::right("details").resizable(true).default_size(330.0).size_range(290.0..=460.0).frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(16, 6))).show(ui, |ui| { self.group_return(ui, &gl, frame); self.details(ui, &gl, frame) }); }
             CentralPanel::default().frame(Frame::new().fill(BG)).show(ui, |ui| self.preview(ui, frame, &gl)); }
             if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key_::S)) { let c = ui.ctx().clone(); self.save_all(&c); }
         }
-        let ctx = ui.ctx().clone(); if !self.closing { self.reset_asks(&ctx); } self.closing(&ctx); if notices::faked("stumble") && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key_::F9)) || notices::faked("fall") && self.core.is_some() { panic!("only a test"); }
+        let ctx = ui.ctx().clone(); if !self.closing { self.reset_asks(&ctx); self.crowd_asks(&ctx); } self.closing(&ctx); if notices::faked("stumble") && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key_::F9)) || notices::faked("fall") && self.core.is_some() { panic!("only a test"); }
         // test hook: wait until everything visible is drawn, then leave the window up for a screenshot
-        let resetting = self.resetting(); let greeting = self.greeting(); if let Some((p, n)) = &mut self.shot { let w = |t: &Thumb| matches!(t, Thumb::Waiting); let busy = self.core.is_none() && !greeting || resetting || self.loading.is_some() || self.saving.is_some() || self.finish.as_ref().is_some_and(|f| f.busy()) || self.choose.as_ref().is_some_and(|c| c.busy()) || self.group.as_ref().is_some_and(|g| g.busy()) || self.shelf.as_ref().is_some_and(|s| s.busy()) || !self.ready.is_empty() || !self.choices.is_empty() || (self.picker.is_none() && self.shelf.is_none() && self.thumbs.values().any(w)) || self.picker.as_ref().is_some_and(|p| p.thumbs.iter().zip(&p.asked).any(|(t, a)| *a && w(t))); *n = if busy { 0 } else { *n + 1 }; if *n == 12 { let _ = std::fs::write(&*p, "ready"); } ui.ctx().request_repaint(); }
+        let resetting = self.resetting() || self.converting(); let greeting = self.greeting(); if let Some((p, n)) = &mut self.shot { let w = |t: &Thumb| matches!(t, Thumb::Waiting); let busy = self.core.is_none() && !greeting || resetting || self.loading.is_some() || self.saving.is_some() || self.finish.as_ref().is_some_and(|f| f.busy()) || self.choose.as_ref().is_some_and(|c| c.busy()) || self.group.as_ref().is_some_and(|g| g.busy()) || self.shelf.as_ref().is_some_and(|s| s.busy()) || self.copying.as_ref().is_some_and(|s| s.busy()) || !self.ready.is_empty() || !self.choices.is_empty() || (self.picker.is_none() && self.shelf.is_none() && self.thumbs.values().any(w)) || self.picker.as_ref().is_some_and(|p| p.thumbs.iter().zip(&p.asked).any(|(t, a)| *a && w(t))); *n = if busy { 0 } else { *n + 1 }; if *n == 12 { let _ = std::fs::write(&*p, "ready"); } ui.ctx().request_repaint(); }
     }
 }
