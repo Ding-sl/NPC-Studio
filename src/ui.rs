@@ -379,7 +379,7 @@ impl App {
         self.steer(ui, &r, true); if r.double_clicked() { let a = self.aim(); *a.1 = a.2; } self.glide(ui.ctx()); let view = self.whole_view(gl, w as f32 / h as f32); let mut stay = view == whole::View::Waiting;
         if self.target.as_ref().is_none_or(|t| t.0.w != w || t.0.h != h) { if let Some((t, _)) = self.target.take() { self.r.free_target(gl, &t, true); } let t = self.r.target(gl, w, h); let id = frame.register_native_glow_texture(t.tex); self.target = Some((t, id)); self.drawn_state = None; stay = false; }
         // while a body is read, the last picture stays
-        let low = if rect.width() < 860.0 { 96.0 } else { 24.0 }; if let Some((t, id)) = self.target.take().filter(|_| self.open.is_some()) {
+        let low = if rect.width() < 860.0 { 96.0 } else { 24.0 }; if let Some((t, id)) = self.open.is_some().then(|| self.target.take()).flatten() { // with nobody open it has to stay: a lost one is never freed, and each frame would make another
             let st = (*self.aim().0, self.light, w, h, self.compare); if !stay && self.drawn_state != Some(st) { self.whole_draw(gl, &t); self.drawn_state = Some(st); }
             ui.painter().image(id, rect, Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 0.0)), Color32::WHITE);
             if self.compare { ui.painter().text(rect.center_top() + vec2(0.0, low), Align2::CENTER_CENTER, "Before your changes", bold(14.0), TEXT); }
