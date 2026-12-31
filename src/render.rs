@@ -149,8 +149,10 @@ impl Renderer {
         for i in 0..s.pos.len() { v.extend(pt(s.pos[i])); v.extend(dr(s.nrm.get(i).copied().unwrap_or([0.0, 1.0, 0.0]))); let t = s.tan.get(i).copied().unwrap_or([0.0; 4]); v.extend(dr([t[0], t[1], t[2]])); v.push(t[3]); v.extend(s.uv.get(i).copied().unwrap_or([0.0; 2])); v.extend(s.col.get(i).copied().unwrap_or([255; 4]).map(|c| c as f32 / 255.0)); }
         v
     }
-    pub fn upload(&self, gl: &glow::Context, h: &Head) -> Drawn { unsafe {
-        let meshes = h.pieces.iter().map(|p| {
+    pub fn upload(&self, gl: &glow::Context, h: &Head) -> Drawn { self.some(gl, h, h.pieces.len()) }
+    /// Only the first `n` pieces.
+    fn some(&self, gl: &glow::Context, h: &Head, n: usize) -> Drawn { unsafe {
+        let meshes = h.pieces.iter().take(n).map(|p| {
             let vao = gl.create_vertex_array().unwrap(); gl.bind_vertex_array(Some(vao));
             let vbo = gl.create_buffer().unwrap(); gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo)); gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytemuck::cast_slice(&Self::verts(p)), glow::DYNAMIC_DRAW);
             let ibo = gl.create_buffer().unwrap(); gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ibo));
@@ -163,7 +165,11 @@ impl Renderer {
         gl.bind_buffer(glow::ARRAY_BUFFER, None); gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
         Drawn { meshes, skin, whole: false }
     } }
-    pub fn update(&self, gl: &glow::Context, h: &Head, d: &Drawn) { unsafe { for (p, m) in h.pieces.iter().zip(&d.meshes) { gl.bind_buffer(glow::ARRAY_BUFFER, Some(m.vbo)); gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytemuck::cast_slice(&Self::verts(p))); } gl.bind_buffer(glow::ARRAY_BUFFER, None); } }
+    pub fn update(&self, gl: &glow::Context, h: &Head, d: &Drawn) { self.update_some(gl, h, d, h.pieces.len()); }
+    /// Only the first `n` pieces.
+    pub fn update_some(&self, gl: &glow::Context, h: &Head, d: &Drawn, n: usize) { unsafe { for (p, m) in h.pieces.iter().zip(&d.meshes).take(n) { gl.bind_buffer(glow::ARRAY_BUFFER, Some(m.vbo)); gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytemuck::cast_slice(&Self::verts(p))); } gl.bind_buffer(glow::ARRAY_BUFFER, None); } }
+    /// The first `old` pieces, the head, are the first `new` of `h` now. What comes after them stays on the graphics card.
+    pub fn swap(&self, gl: &glow::Context, h: &Head, d: &mut Drawn, old: usize, new: usize) { let mut n = self.some(gl, h, new); n.whole = d.whole; let rest = d.meshes.split_off(old); n.meshes.extend(rest); self.free(gl, std::mem::replace(d, n)); }
     pub fn free(&self, gl: &glow::Context, d: Drawn) { unsafe { for m in d.meshes { gl.delete_vertex_array(m.vao); gl.delete_buffer(m.vbo); gl.delete_buffer(m.ibo); } if let Some(t) = d.skin { gl.delete_texture(t); } } }
     pub fn target(&self, gl: &glow::Context, w: i32, h: i32) -> Target { unsafe {
         let fbo = gl.create_framebuffer().unwrap(); gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));

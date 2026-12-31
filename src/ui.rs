@@ -356,7 +356,7 @@ impl App {
         let c = self.core.clone().unwrap(); let Some(o) = &mut self.open else { return }; let mut h = scene::dress(&c.game, &c.cache, &o.orig, &o.now, Some(&o.head)); if o.before.is_none() { scene::sharpen(&c.game, &c.cache, &o.orig, &mut h); } // not while a slider is being dragged
         let same = h.pieces.len() == o.head.pieces.len() && h.npc.parts == o.head.npc.parts && h.npc.tints == o.head.npc.tints && h.skin.as_ref().map(|s| s.0) == o.head.skin.as_ref().map(|s| s.0); o.head = h;
         if same { self.r.update(gl, &o.head, &o.drawn); } else { let r = &self.r; let f = read_files(&c.game.vfs, &o.head, |f| r.has(f, false)); self.r.add_files(gl, &f, false); let d = self.r.upload(gl, &o.head); self.r.free(gl, std::mem::replace(&mut o.drawn, d)); }
-        self.whole_stale(gl); self.drawn_state = None;
+        self.whole_face(gl, same); self.drawn_state = None;
     }
     fn details(&mut self, ui: &mut Ui, gl: &glow::Context, frame: &mut eframe::Frame) {
         let c = self.core.clone().unwrap(); if self.open.is_none() { return; }
@@ -388,9 +388,9 @@ impl App {
     fn preview(&mut self, ui: &mut Ui, frame: &mut eframe::Frame, gl: &glow::Context) {
         self.tend_favorites(ui.ctx()); let rect = ui.available_rect_before_wrap(); let ppp = ui.ctx().pixels_per_point(); let (w, h) = (((rect.width() * ppp) as i32).max(16), ((rect.height() * ppp) as i32).max(16));
         let r = ui.interact(rect, Id::unique("view"), Sense::click_and_drag());
-        self.steer(ui, &r, true); if r.double_clicked() { let a = self.aim(); *a.1 = a.2; } self.glide(ui.ctx()); let view = self.whole_view(gl, w as f32 / h as f32); let mut stay = view == whole::View::Waiting;
+        self.steer(ui, &r, true); if r.double_clicked() { let a = self.aim(); *a.1 = a.2; } self.glide(ui.ctx()); let view = self.whole_view(gl, w as f32 / h as f32); let mut stay = view == whole::View::Waiting && self.drawn_state.is_some();
         if self.target.as_ref().is_none_or(|t| t.0.w != w || t.0.h != h) { if let Some((t, _)) = self.target.take() { self.r.free_target(gl, &t, true); } let t = self.r.target(gl, w, h); let id = frame.register_native_glow_texture(t.tex); self.target = Some((t, id)); self.drawn_state = None; stay = false; }
-        // while a body is read, the last picture stays
+        // while a body is read, the last picture stays if it is of this person
         let low = if rect.width() < 860.0 { 96.0 } else { 24.0 }; if let Some((t, id)) = self.open.is_some().then(|| self.target.take()).flatten() { // with nobody open it has to stay: a lost one is never freed, and each frame would make another
             let st = (*self.aim().0, self.light, w, h, self.compare); if !stay && self.drawn_state != Some(st) { self.whole_draw(gl, &t); self.drawn_state = Some(st); }
             ui.painter().image(id, rect, Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 0.0)), Color32::WHITE);
