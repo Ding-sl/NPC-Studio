@@ -31,20 +31,23 @@ impl Mask {
     fn at(&self, u: f32, v: f32) -> u8 { let i = |t: f32, n: usize| ((t.rem_euclid(1.0) * n as f32) as usize).min(n.saturating_sub(1)); self.a.get(i(v, self.h) * self.w + i(u, self.w)).copied().unwrap_or(255) }
 }
 pub type Masks = HashMap<String, Option<Mask>>;
-/// How solid a piece has to be at a point to be seen there and to hide what is behind it. None: it has no holes. Glass and veils count when they are more than half solid.
-fn solid(p: &Piece) -> Option<u8> { let (f, t) = p.shape.alpha?; if f & 1 != 0 { Some(128) } else if f & 0x200 != 0 { Some(t.max(1)) } else { None } }
+/// How solid a piece has to be at a point to be seen there and to hide what is behind it. None: it has no holes. Glass and veils (true) count when they are more than half solid, together with what the mesh says at its points.
+fn solid(p: &Piece) -> Option<(f32, bool)> { let (f, t) = p.shape.alpha?; if f & 1 != 0 { Some((128.0, true)) } else if f & 0x200 != 0 { Some((t.max(1) as f32, false)) } else { None } }
+/// How much each corner of a triangle counts at a point of the picture, where what is nearer takes more room. `w`: one divided by how far away each corner is.
+fn share(v: f32, u: f32, w: [f32; 3]) -> [f32; 3] { let s = [(1.0 - v - u) * w[0], v * w[1], u * w[2]]; let all: f32 = s.iter().sum(); s.map(|x| x / all) }
 /// The textures that `find` needs a mask of.
 pub fn needed(h: &Head) -> Vec<&String> { let mut v: Vec<&String> = h.pieces.iter().filter(|p| p.shape.mat.is_some() && solid(p).is_some()).map(|p| &p.tex[0]).filter(|t| !t.is_empty()).collect(); v.sort(); v.dedup(); v }
 /// `tags`: which thing each of the last pieces of `h` belongs to; those before them are the head. `wide`: width of the picture for a height of 1. `clear`: the part of the width that names can cover on each side, where no line ends if it can be helped. `masks`: where the textures have holes. None: nothing of the person is in the picture.
 pub fn find(h: &Head, tags: &[usize], m: &Mat4, wide: f32, clear: f32, masks: &Masks) -> Option<Marks> {
     let cols = ((ROWS as f32 * wide) as usize).clamp(1, ROWS * 4); let size = Vec3::new(cols as f32, ROWS as f32, 1.0); let mut near = vec![(f32::MAX, None); cols * ROWS]; let first = h.pieces.len().saturating_sub(tags.len());
     for (i, p) in h.pieces.iter().enumerate() {
-        let Some(mat) = &p.shape.mat else { continue }; let one_side = mat.flags2 & 0x10 == 0; let holes = solid(p).and_then(|s| Some((s, masks.get(&p.tex[0])?.as_ref()?))); let uv = |i: u16| p.shape.uv.get(i as usize).copied().unwrap_or_default(); // drawn as in `render.rs`
+        let Some(mat) = &p.shape.mat else { continue }; let one_side = mat.flags2 & 0x10 == 0; let holes = solid(p).map(|s| (s, masks.get(&p.tex[0]).and_then(|m| m.as_ref()))).filter(|(s, m)| s.1 || m.is_some()); // drawn as in `render.rs`
+        let uv = |i: u16| p.shape.uv.get(i as usize).copied().unwrap_or_default(); let faint = |i: u16| p.shape.col.get(i as usize).map_or(1.0, |c| c[3] as f32 / 255.0); let near_by = |i: u16| { let q: Vec3 = p.shape.pos[i as usize].into(); 1.0 / (*m * p.shape.view.map_or(q, |x| x.apply(q)).extend(1.0)).w };
         let tag = i.checked_sub(first).map(|i| tags[i]); let v: Vec<Option<Vec3>> = p.shape.pos.iter().map(|q| on_picture(m, p.shape.view.map_or((*q).into(), |x| x.apply((*q).into()))).map(|q| q * size)).collect();
         for t in &p.shape.tris { let [Some(a), Some(b), Some(c)] = t.map(|i| v.get(i as usize).copied().flatten()) else { continue }; let (lo, hi) = (a.min(b).min(c), a.max(b).max(c)); let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x); if area == 0.0 || !area.is_finite() || one_side && area > 0.0 { continue; } // seen from behind
             let range = |lo: f32, hi: f32, n: usize| (lo - 0.5).ceil().max(0.0) as usize..((hi - 0.5).floor() + 1.0).clamp(0.0, n as f32) as usize;
             for y in range(lo.y, hi.y, ROWS) { for x in range(lo.x, hi.x, cols) { let (px, py) = (x as f32 + 0.5, y as f32 + 0.5); let v = ((px - a.x) * (c.y - a.y) - (py - a.y) * (c.x - a.x)) / area; let w = ((b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x)) / area; if v < 0.0 || w < 0.0 || v + w > 1.0 { continue; }
-                let z = a.z + (b.z - a.z) * v + (c.z - a.z) * w; let n = &mut near[y * cols + x]; if z < n.0 && holes.is_none_or(|(s, m)| { let [p, q, r] = t.map(uv); let at = |k: usize| p[k] + (q[k] - p[k]) * v + (r[k] - p[k]) * w; m.at(at(0), at(1)) >= s }) { *n = (z, tag); } } } }
+                let z = a.z + (b.z - a.z) * v + (c.z - a.z) * w; let n = &mut near[y * cols + x]; if z < n.0 && holes.is_none_or(|((least, blend), mask)| { let s = share(v, w, t.map(near_by)); let sum = |f: &dyn Fn(u16) -> f32| (0..3).map(|k| s[k] * f(t[k])).sum::<f32>(); mask.map_or(255.0, |m| m.at(sum(&|i| uv(i)[0]), sum(&|i| uv(i)[1])) as f32) * if blend { sum(&faint) } else { 1.0 } >= least }) { *n = (z, tag); } } } }
     }
     let back = m.inverse(); let mut seen: Vec<Vec<Vec3>> = vec![]; let mut ends: Option<[Vec3; 2]> = None;
     for (i, (z, tag)) in near.into_iter().enumerate().filter(|n| n.1.0 < f32::MAX) { let p = Vec3::new((i % cols) as f32 + 0.5, (i / cols) as f32 + 0.5, z); let e = ends.get_or_insert([p; 2]); if p.x < e[0].x { e[0] = p; } if p.x > e[1].x { e[1] = p; } if let Some(t) = tag { if seen.len() <= t { seen.resize(t + 1, vec![]); } seen[t].push(p); } }
@@ -91,8 +94,16 @@ mod tests {
     #[test] fn holes() {
         let front: &[_] = &[(0.0, -45.0, 30.0, 9.0)]; let mut h = person(&[HEAD, ROBE, front]); h.pieces[2].tex[0] = "cape".into(); let masks: Masks = [("cape".to_string(), Some(Mask { w: 2, h: 1, a: vec![100, 200] }))].into(); let m = look(0.0);
         for (alpha, seen) in [(None, vec![2]), (Some((0x200, 90)), vec![2]), (Some((0x200, 150)), vec![1, 2]), (Some((0x200, 201)), vec![1]), (Some((1, 0)), vec![1, 2])] { h.pieces[2].shape.alpha = alpha; let f = find(&h, &[1, 2], &m, 1.0, 0.0, &masks).unwrap(); assert_eq!(things(&f), seen, "{alpha:?}"); assert_eq!(needed(&h).len(), alpha.is_some() as usize); if seen.len() == 2 { for k in &f.all { assert_eq!(k.at.x < 0.0, k.thing == 1, "{k:?}"); } } }
+        // points of the mesh can be faint too, but that only counts for what is blended
+        h.pieces[2].shape.col = [[255, 255, 255, 0], [255, 255, 255, 255], [255, 255, 255, 255], [255, 255, 255, 0]].into(); for (alpha, seen) in [((1, 0), vec![1, 2]), ((0x200, 90), vec![2])] { h.pieces[2].shape.alpha = Some(alpha); assert_eq!(things(&find(&h, &[1, 2], &m, 1.0, 0.0, &Masks::new()).unwrap()), seen); }
+        for c in &mut h.pieces[2].shape.col { c[3] = 0; } h.pieces[2].shape.alpha = Some((1, 0)); assert_eq!(things(&find(&h, &[1, 2], &m, 1.0, 0.0, &Masks::new()).unwrap()), [1]); h.pieces[2].shape.col.clear();
         // a texture that could not be read has no holes
         assert_eq!(things(&find(&h, &[1, 2], &m, 1.0, 0.0, &Masks::new()).unwrap()), [2]);
+    }
+    /// The middle of a slanted triangle's side is not in the middle of the picture of it, but both corners count the same there.
+    #[test] fn slanted() {
+        let m = look(0.3); let c = [Vec3::new(-20.0, -150.0, -40.0), Vec3::new(20.0, 200.0, -40.0), Vec3::new(0.0, 0.0, 0.0)]; let w = c.map(|p| 1.0 / (m * p.extend(1.0)).w); let x = |p: Vec3| on_picture(&m, p).unwrap(); let (a, b, mid) = (x(c[0]), x(c[1]), x((c[0] + c[1]) / 2.0));
+        let v = (mid - a).truncate().length() / (b - a).truncate().length(); assert!((v - 0.5).abs() > 0.1, "{v}"); let s = share(v, 0.0, w); assert!((s[0] - 0.5).abs() < 1e-3 && (s[1] - 0.5).abs() < 1e-3 && s[2] == 0.0, "{s:?}");
     }
     /// The line ends on the thing itself, not between two boots, and names are shared out between the sides.
     #[test] fn on_the_thing() {
