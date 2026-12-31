@@ -88,10 +88,16 @@ fn pose(s: &mut Shape, bones: &HashMap<String, Xf>, own: &[Node], head: &Xf) -> 
     let skin = &s.skin; s.pos.par_iter_mut().zip(skin).for_each(|(p, w)| *p = mix(w, &|m| m.apply((*p).into())).into()); s.nrm.par_iter_mut().zip(skin).for_each(|(n, w)| *n = mix(w, &|m| m.r * Vec3::from(*n)).normalize_or_zero().into());
     s.tan.par_iter_mut().zip(skin).for_each(|(t, w)| { let v = mix(w, &|m| m.r * Vec3::new(t[0], t[1], t[2])).normalize_or_zero(); *t = [v.x, v.y, v.z, t[3]]; }); s.view = None; s.pos.iter().flatten().all(|v| v.is_finite())
 }
+/// `s` is the heavy version and `t` the thin one: what is between them, with the light falling on it as it should.
+fn between(s: &mut Shape, t: &Shape, w: f32) {
+    if s.pos.len() != t.pos.len() { return; } let mix = |p: &mut [f32], q: &[f32]| for k in 0..3 { p[k] = q[k] + (p[k] - q[k]) * w; }; for (p, q) in s.pos.iter_mut().zip(&t.pos) { mix(p, q); }
+    let turn = |p: &mut [f32], q: &[f32]| { let mut v = [p[0], p[1], p[2]]; mix(&mut v, q); let v = Vec3::from(v).normalize_or_zero(); if v != Vec3::ZERO { p[..3].copy_from_slice(&v.to_array()); } };
+    if s.nrm.len() == t.nrm.len() { for (p, q) in s.nrm.iter_mut().zip(&t.nrm) { turn(p, q); } } if s.tan.len() == t.tan.len() { for (p, q) in s.tan.iter_mut().zip(&t.tan) { turn(p, q); } }
+}
 /// The shapes of a mesh, between its thin and its heavy version.
 fn shapes(g: &Game, c: &Cache, a: &Addon, f: usize, weight: f32) -> Option<Vec<Shape>> {
     let n = c.nif(&g.vfs, &a.model[f])?; let mut v = n.shapes.clone(); let w = (weight / 100.0).clamp(0.0, 1.0);
-    if let Some(thin) = a.model[f].strip_suffix("_1.nif").filter(|_| a.slider[f]).and_then(|s| c.nif(&g.vfs, &format!("{s}_0.nif"))) { for (s, t) in v.iter_mut().zip(&thin.shapes).filter(|(s, t)| s.pos.len() == t.pos.len()) { for (p, q) in s.pos.iter_mut().zip(&t.pos) { for k in 0..3 { p[k] = q[k] + (p[k] - q[k]) * w; } } } } Some(v)
+    if let Some(thin) = a.model[f].strip_suffix("_1.nif").filter(|_| a.slider[f]).and_then(|s| c.nif(&g.vfs, &format!("{s}_0.nif"))) { for (s, t) in v.iter_mut().zip(&thin.shapes) { between(s, t, w); } } Some(v)
 }
 fn put_on(q: &mut Piece, t: &[String; 8]) { let own = q.shape.mat.as_ref().is_some_and(|m| m.flags1 & 0x1000 != 0); for (i, j) in [(0, 0), (1, 1), (7, 2)] { if !t[i].is_empty() && (j != 2 || own) { q.tex[j] = t[i].clone(); } } }
 /// Some old meshes name a texture by where it was on the PC of their maker.
@@ -102,6 +108,8 @@ fn place(slots: u32) -> u32 { [TORSO, HANDS, FEET].into_iter().find(|s| slots & 
 fn young(r: &Race) -> bool { r.flags & 4 != 0 || r.edid.to_ascii_lowercase().contains("child") }
 /// Is this a child for any plugin? The race that comes with a face can be from another mod than the record the game uses, so all of them count.
 fn child(db: &Db, n: &Npc, r: &Race) -> bool { young(r) || db.recs.get(&n.key).filter(|x| &x.0 == b"NPC_").into_iter().flat_map(|x| &x.1).map(|l| npc_from(db, n.key, *l).race).chain([n.race]).any(|k| race(db, k).is_some_and(|r| young(&r))) }
+/// Whose skin shows in clothes: that of the hands, the feet or the rest. Gloves often show an arm too, so only the name of the texture tells hands.
+fn region(slots: u32, tex: &str) -> u32 { let t = tex.rsplit('\\').next().unwrap_or_default(); if t.contains("hand") { HANDS } else if t.contains("feet") || t.contains("foot") || slots & (TORSO | HANDS | FEET) == FEET { FEET } else { TORSO } }
 /// Everything on someone but the head. `n`: their look now, whose weight counts.
 pub fn body(g: &Game, c: &Cache, st: &Store, n: &Npc, r: &Race) -> Body {
     use rayon::prelude::*; let db = &g.db; let f = n.female as usize; let (races, bones) = frame(db, r.key); let o = outfit(db, scene::base_loc_plain(db, st, n.key), g.outfits_from.get(&n.key).copied(), &races);
@@ -114,7 +122,7 @@ pub fn body(g: &Game, c: &Cache, st: &Store, n: &Npc, r: &Race) -> Body {
             if let Some(m) = s.mat.as_mut().filter(|m| m.flags1 & 1 == 0) { m.spec = 0.0; } // cloth that does not shine, whatever its texture says
             let (name, at) = (s.name.clone(), s.index); let mut q = scene::piece(s, None, true); q.tex.iter_mut().for_each(at_home); if q.kind == Kind::Face { q.kind = Kind::Skin; }
             // the skin that shows in clothes is that of the person
-            if q.kind == Kind::Skin { let hand = q.tex[0].rsplit('\\').next().is_some_and(|t| t.contains("hand")); if let Some(t) = sets.iter().find(|x| place(x.0) == if hand { HANDS } else { TORSO }).filter(|_| *layer != Layer::Skin) { put_on(&mut q, &t.1); } }
+            if q.kind == Kind::Skin { let of = |s: u32| sets.iter().find(|x| place(x.0) == s); let s = region(a.slots, &q.tex[0]); if let Some(t) = of(s).or_else(|| of(TORSO).filter(|_| s == FEET)).filter(|_| *layer != Layer::Skin) { put_on(&mut q, &t.1); } }
             if *layer == Layer::Skin { if let Some(t) = texset(db, a.skin[f]) { put_on(&mut q, &t); } } let w = &a.swaps[f]; if let Some(t) = w.iter().find(|x| x.0.eq_ignore_ascii_case(&name)).or_else(|| w.iter().find(|x| x.0.is_empty() && x.2 as usize == at)).and_then(|x| texset(db, x.1)) { put_on(&mut q, &t); }
             v.push(Part { layer: *layer, slots: a.slots, piece: q }); } (v, notes) }).collect();
     for (v, n) in made { b.parts.extend(v); b.notes.extend(n); } b.covered = b.parts.iter().any(|p| p.layer == Layer::Clothes && p.slots & TORSO != 0 && p.piece.kind != Kind::Skin); b
@@ -191,6 +199,13 @@ mod tests {
     }
     #[test] fn textures_of_another_pc() { for (a, b) in [("textures\\c:\\games\\skyrim\\data\\textures\\clothes\\robes.dds", "textures\\clothes\\robes.dds"), ("textures\\clothes\\robes.dds", "textures\\clothes\\robes.dds"), ("", "")] { let mut t = a.to_string(); at_home(&mut t); assert_eq!(t, b); } }
     #[test] fn other_textures() { let mut b = ids(&[2, 5]); b.extend(b"Cloth"); b.extend(ids(&[7, 3, 9])); let v = swaps(&db(&[]), 0, &b[..b.len() - 4]); assert_eq!(v, [("Cloth".to_string(), k(7), 3)]); assert!(swaps(&db(&[]), 0, &[1]).is_empty()); }
+    /// Halfway between two that face different ways it faces the middle, and without a thin version of the same shape nothing changes.
+    #[test] fn thin_and_heavy() {
+        let shape = |x: f32, n: [f32; 3]| { let mut s = Shape::bare(); s.pos = vec![[x, 0.0, 0.0]]; s.nrm = vec![n]; s.tan = vec![[n[1], n[0], 0.0, -1.0]]; s }; let (heavy, thin) = (shape(4.0, [1.0, 0.0, 0.0]), shape(2.0, [0.0, 1.0, 0.0])); let d = 0.5f32.sqrt();
+        for (w, x, n) in [(0.0, 2.0, [0.0, 1.0]), (0.5, 3.0, [d, d]), (1.0, 4.0, [1.0, 0.0])] { let mut s = heavy.clone(); between(&mut s, &thin, w); assert_eq!(s.pos[0][0], x); for k in 0..2 { assert!((s.nrm[0][k] - n[k]).abs() < 1e-6 && (s.tan[0][k] - n[1 - k]).abs() < 1e-6); } assert_eq!(s.tan[0][3], -1.0); }
+        let mut s = heavy.clone(); between(&mut s, &Shape::bare(), 0.0); assert_eq!((&s.pos, &s.nrm), (&heavy.pos, &heavy.nrm));
+    }
+    #[test] fn skin_in_clothes() { for (slots, t, of) in [(TORSO, "a\\femalebody_1.dds", TORSO), (TORSO | HANDS, "a\\femalehands_1.dds", HANDS), (HANDS, "a\\femalebody_1.dds", TORSO), (FEET, "a\\femalebody_1.dds", FEET), (FEET | 1 << 8, "", FEET), (TORSO | FEET, "hands\\femalebody_1.dds", TORSO), (TORSO | FEET, "a\\femalefeet_1.dds", FEET)] { assert_eq!(region(slots, t), of, "{slots} {t}"); } }
     fn at(z: f32) -> Xf { Xf { t: Vec3::new(0.0, 0.0, z), ..Xf::ID } }
     fn mesh() -> Shape { let mut s = Shape::bare(); s.pos = vec![[1.0, 0.0, 10.0]; 3]; s.nrm = vec![[0.0, 0.0, 1.0]; 3]; s.bones = vec!["Hip".into(), "Cape".into()]; s.bone_xf = vec![at(-10.0), at(-99.0)]; s.skin = vec![([1.0, 0.0, 0.0, 0.0], [0; 4]), ([0.5, 0.5, 0.0, 0.0], [0, 1, 0, 0]), ([0.0; 4], [0; 4])]; s }
     /// The hip is 60 up and the head 100: what was at the hip is 40 under the head. A bone the skeleton does not have goes along.

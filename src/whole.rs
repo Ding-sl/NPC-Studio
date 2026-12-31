@@ -19,9 +19,10 @@ pub struct Whole { on: bool, /// without clothes: only for the person who is ope
     showing: bool, cam: Camera, cam_to: Camera, /// where that camera goes back to
     rest: Camera }
 #[derive(PartialEq, Clone, Copy)] pub enum View { Head, Waiting, Whole }
+/// So far away the user can go, and farther where a narrow picture needs it.
 const FARTHEST: f32 = 700.0;
 /// The camera that has a person of this height in the picture; `low` is where the feet are, as seen from the head.
-fn fit(low: f32, wide: f32) -> Camera { const TOP: f32 = 11.0; let tall = (TOP - low).max(40.0); Camera { dist: (tall * 0.5 / 13f32.to_radians().tan() * 1.12 * (0.62 / wide.max(0.1)).max(1.0)).min(FARTHEST), pan: [0.0, (TOP + low) / 2.0 - 0.8], ..Default::default() } }
+fn fit(low: f32, wide: f32) -> Camera { const TOP: f32 = 11.0; let tall = (TOP - low).max(40.0); Camera { dist: (tall * 0.5 / 13f32.to_radians().tan() * 1.12 * (0.62 / wide.max(0.1)).max(1.0)), pan: [0.0, (TOP + low) / 2.0 - 0.8], ..Default::default() } }
 impl Whole {
     pub fn new(on: bool) -> Whole { Whole { on, ..Default::default() } }
     fn body(&self, before: bool) -> Option<Arc<Body>> { let i = before as usize; self.bodies[i].as_ref().or(self.bodies[1 - i].as_ref()).map(|b| b.1.clone()) }
@@ -33,7 +34,7 @@ impl Whole {
 }
 impl App {
     /// The camera of the big preview, where it is going, where it goes back to and how far away it can be.
-    pub(super) fn aim(&mut self) -> (&mut Camera, &mut Camera, Camera, f32) { let w = &mut self.whole; if w.showing && self.choose.is_none() { (&mut w.cam, &mut w.cam_to, w.rest, FARTHEST) } else { (&mut self.cam, &mut self.cam_to, Camera::default(), 120.0) } }
+    pub(super) fn aim(&mut self) -> (&mut Camera, &mut Camera, Camera, f32) { let w = &mut self.whole; if w.showing && self.choose.is_none() { (&mut w.cam, &mut w.cam_to, w.rest, FARTHEST.max(w.rest.dist)) } else { (&mut self.cam, &mut self.cam_to, Camera::default(), 120.0) } }
     /// The textures may have made room for others.
     pub(super) fn whole_stale(&mut self, gl: &glow::Context) { if let Some(m) = self.whole.made.take() { self.r.free(gl, m.drawn); self.drawn_state = None; } }
     /// The face changed. The body under it stays on the graphics card; `same`: the pieces of the head are the same ones, only moved.
@@ -87,5 +88,5 @@ mod tests {
     }
     /// Only a body of the same race and skin can stand in for another.
     #[test] fn who_stands_in() { let k = |id| Key { plugin: 0, id }; let a = Of { race: k(1), skin: k(2), weight: 50f32.to_bits() }; assert!(a.near(&Of { weight: 0, ..a }) && a != Of { weight: 0, ..a }); assert!(!a.near(&Of { skin: k(3), ..a }) && !a.near(&Of { race: k(3), ..a })); }
-    #[test] fn everyone_fits() { for low in [-121.0f32, -70.0, 0.0] { for wide in [0.4f32, 0.8, 2.0] { let c = fit(low, wide); let half = c.dist * 13f32.to_radians().tan(); let mid = c.pan[1] + 0.8; assert!(mid + half > 11.0 && mid - half < low && half * wide > (11.0 - low) * 0.3, "{low} {wide}"); } } }
+    #[test] fn everyone_fits() { for low in [-121.0f32, -70.0, 0.0] { for wide in [0.1f32, 0.2, 0.4, 0.8, 2.0] { let c = fit(low, wide); let half = c.dist * 13f32.to_radians().tan(); let mid = c.pan[1] + 0.8; assert!(mid + half > 11.0 && mid - half < low && half * wide > (11.0 - low) * 0.3, "{low} {wide}"); } } }
 }
