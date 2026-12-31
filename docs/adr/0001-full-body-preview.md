@@ -1,7 +1,7 @@
 # 0001: A full-body preview that only shows
 
 - **Date:** 2026-12-30
-- **Status:** accepted
+- **Status:** accepted, except that it is offered upstream now, see [0003](0003-offer-the-full-body-upstream.md)
 - **Discussion:** design session of 2026-12-30, before any code was written
 
 ## Context
