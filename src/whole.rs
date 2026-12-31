@@ -1,6 +1,6 @@
 //! The whole person in the big preview, with what they wear. Only to look at: nothing here changes or saves anything.
 use super::*;
-use npcstudio::{body::{self, Body}, labels};
+use npcstudio::{outfit::{self, Body}, labels};
 
 /// The head with the body under it, as it is on the graphics card. `state`: before the changes, without clothes, without headgear.
 struct Made { state: (bool, bool, bool), head: Head, drawn: Drawn, /// which thing the last pieces belong to
@@ -39,15 +39,15 @@ impl App {
     fn whole_made(&mut self, gl: &glow::Context, wide: f32) -> View {
         let (Some(c), Some(o)) = (self.core.clone(), &self.open) else { return View::Head }; if !self.whole.on { return View::Head; } let k = o.key;
         if self.whole.body.as_ref().is_none_or(|b| b.0 != k) { if self.whole.asked != Some(k) { let (n, r) = (o.now.clone(), o.orig.race.clone()); self.whole.asked = Some(k);
-                self.push(Job::Task("body", Box::new(move |c, _| { let v = guard(|| { let b = body::body(&c.game, &c.cache, &c.store, &n, &r); let f = b.files(&c.game); for x in &b.notes { log(&format!("body of {}: {x}", n.edid)); } Some((b, f)) });
+                self.push(Job::Task("body", Box::new(move |c, _| { let v = guard(|| { let b = outfit::body(&c.game, &c.cache, &c.store, &n, &r); let f = b.files(&c.game); for x in &b.notes { log(&format!("body of {}: {x}", n.edid)); } Some((b, f)) });
                     Box::new(move |a: &mut App, gl: &glow::Context, _: &mut eframe::Frame| { if a.whole.asked != Some(k) || a.whole.body.is_some() { return; } let (b, f) = v.unwrap_or_default(); a.r.add_files(gl, &f, false); a.whole.body = Some((k, n.weight, b)); }) }))); } return View::Waiting; }
         let w = &mut self.whole; let state = (self.compare, w.bare, w.no_hat); if w.made.as_ref().is_some_and(|m| m.state == state) { return View::Whole; }
         let h = if self.compare { &*o.orig } else { &o.head }; let b = w.body.as_mut().unwrap(); if !b.2.allowed(w.bare) { return View::Head; }
-        if b.1 != h.npc.weight { b.2 = guard(|| Some(body::body(&c.game, &c.cache, &c.store, &h.npc, &h.race))).unwrap_or_default(); b.1 = h.npc.weight; }
+        if b.1 != h.npc.weight { b.2 = guard(|| Some(outfit::body(&c.game, &c.cache, &c.store, &h.npc, &h.race))).unwrap_or_default(); b.1 = h.npc.weight; }
         let Some(head) = b.2.under(h, w.bare, !w.no_hat) else { return View::Head }; let r = &self.r; let f = read_files(&c.game.vfs, &head, |f| r.has(f, false)); self.r.add_files(gl, &f, false);
         let mut drawn = self.r.upload(gl, &head); drawn.whole = true; if let Some(m) = w.made.take() { self.r.free(gl, m.drawn); } self.drawn_state = None;
         // the camera stays where the user put it; otherwise it takes in the new person
-        let to = fit(body::low(&head), wide); if w.rest == Camera::default() { w.cam = to; w.cam_to = to; } else if (w.cam_to.dist, w.cam_to.pan) == (w.rest.dist, w.rest.pan) { w.cam_to.dist = to.dist; w.cam_to.pan = to.pan; } w.rest = to;
+        let to = fit(outfit::low(&head), wide); if w.rest == Camera::default() { w.cam = to; w.cam_to = to; } else if (w.cam_to.dist, w.cam_to.pan) == (w.rest.dist, w.rest.pan) { w.cam_to.dist = to.dist; w.cam_to.pan = to.pan; } w.rest = to;
         w.made = Some(Made { state, head, drawn, tags: b.2.tags(w.bare, !w.no_hat), marks: None }); View::Whole
     }
     /// Draw what the big preview shows.

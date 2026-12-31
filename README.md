@@ -75,7 +75,7 @@ gh attestation verify "NPC Studio.exe" -R Flob26/NPC-Studio
 - `src/vortex.rs, below.rs, links.rs, standing.rs` - Vortex's list of deployed files, the faces of every mod in its staging folder, saving without changing files that other mods share, and whether the saved faces are in the game
 - `src/face.rs` - NPC records, head parts, face morphs, skin tint layers
 - `src/scene.rs` - one head: exported or rebuilt, with edits applied as differences
-- `src/body.rs, labels.rs, whole.rs` - the full body: outfit, armour and body meshes on the skeleton, the points that the names of the mods belong to, and that view in the window
+- `src/outfit.rs, labels.rs, whole.rs` - the full body: outfit, armour and body meshes on the skeleton, the points that the names of the mods belong to, and that view in the window
 - `src/save.rs, safe.rs, espw.rs, nifw.rs, bc7.rs` - saving: plugin, face mesh and skin texture writers, with read-back checks; `safe.rs` keeps the files on disk whole (all or nothing, a good copy, one program at a time)
 - `tools/check.py` - checks a saved mod the way the game reads it; shares no code with the program
 - `src/faces.rs, chosen.rs` - every face the installed mods have for a person, and the one chosen for them (`NPC Studio/chosen faces.txt`)

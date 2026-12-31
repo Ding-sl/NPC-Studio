@@ -22,7 +22,7 @@ This is work on a fork. The author of NPC Studio has not been asked for it.
   list, the first entry is shown and the window says so. When the outfit hangs on a random template, only the head is shown.
 - Everyone is dressed when they are opened. **Hide clothes** shows the installed body of an adult, and **Show body** does the
   same for an adult whose outfit does not cover the torso. The next person is dressed again.
-- Children are never shown without clothes. This is decided in `Body::allowed` in `src/body.rs`, not in the window.
+- Children are never shown without clothes. This is decided in `Body::allowed` in `src/outfit.rs`, not in the window.
 - Headgear hides the hair as it does in game, and **Hide headgear** takes it off.
 - Shields and weapons are left out.
 

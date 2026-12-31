@@ -1,5 +1,5 @@
 //! Which mod each part of a head comes from, only to show it. Vortex has a list of whose file is in the game; with MO2 the folders of the switched-on mods are looked through, first the one that wins.
-use crate::{body::{By, Source, Thing}, esp::Key, face::Cache, save::{self, Store}, scene::{Head, Kind, Piece}, setup::Game, vortex::{plain_name, Deployed}};
+use crate::{outfit::{By, Source, Thing}, esp::Key, face::Cache, save::{self, Store}, scene::{Head, Kind, Piece}, setup::Game, vortex::{plain_name, Deployed}};
 use std::{collections::HashMap, path::PathBuf, sync::{Arc, Mutex}};
 
 const GAME: &str = "Skyrim";

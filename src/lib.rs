@@ -1,5 +1,5 @@
 pub mod bc7;
-pub mod body;
+pub mod outfit;
 pub mod bsa;
 pub mod chosen;
 pub mod dds;
