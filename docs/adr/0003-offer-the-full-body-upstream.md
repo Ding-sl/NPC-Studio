@@ -1,7 +1,7 @@
 # 0003: Offer the full body to the author
 
 - **Date:** 2026-12-31
-- **Status:** accepted
+- **Status:** accepted, except that both parts are offered at once, see [0004](0004-offer-both-parts-at-once.md)
 - **Discussion:** design session of 2026-12-31, after both earlier pull requests were merged
 
 ## Context
