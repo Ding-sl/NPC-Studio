@@ -1,6 +1,6 @@
 //! The whole of a person for the big preview: outfit -> armour -> meshes, put on the skeleton, and the skin of the body where nothing covers it.
 //! Only to look at: nothing here changes a record or a file. The skeleton is in its rest pose, because the game's animations are not read.
-use crate::{esp::*, face::{skin_tint, texset, Cache, Npc, Race}, nif::{Node, Shape, Xf}, render::Files, rooted, save::Store, scene::{self, Head, Kind, Piece}, setup::Game, text, Rd};
+use crate::{esp::*, face::{npc_from, race, skin_tint, texset, Cache, Npc, Race}, nif::{Node, Shape, Xf}, render::Files, rooted, save::Store, scene::{self, Head, Kind, Piece}, setup::Game, text, Rd};
 use glam::Vec3;
 use std::{collections::HashMap, sync::Arc};
 
@@ -13,6 +13,8 @@ const SHIELD: u32 = 1 << 9;
 /// Head, hair, long hair, circlet, ears and mouth.
 const ON_HEAD: u32 = 1 | HAIR | 1 << 12 | 1 << 13 | 1 << 14;
 const HEAD_BONE: &str = "NPC Head [Head]";
+/// So many entries of an outfit are looked at, far more than any real one has.
+const ENTRIES: u32 = 4096;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Layer { Skin, Clothes, Headgear }
@@ -63,10 +65,12 @@ fn armour(db: &Db, k: Key, races: &[Key]) -> (u32, Vec<Addon>) {
     (0, vec![])
 }
 /// The armours in an outfit entry. Of a list that the game picks from, the first is taken, and `example` says so.
-fn items(db: &Db, k: Key, depth: u32, out: &mut Vec<Key>, example: &mut bool) {
-    let Some((t, l)) = db.winner(k).filter(|_| depth < 16) else { return }; if &t == b"ARMO" { out.push(k); } if &t != b"LVLI" { return; } let d = db.data(l); let s = subs(&d);
+/// `within`: the lists it is in; one that is inside itself ends there. `left`: how many entries are still looked at, because lists in lists can name the same ones again and again.
+fn items(db: &Db, k: Key, within: &mut Vec<Key>, left: &mut u32, out: &mut Vec<Key>, example: &mut bool) {
+    if *left == 0 || within.len() >= 16 || within.contains(&k) { return; } *left -= 1;
+    let Some((t, l)) = db.winner(k) else { return }; if &t == b"ARMO" { out.push(k); } if &t != b"LVLI" { return; } let d = db.data(l); let s = subs(&d); within.push(k);
     let v: Vec<Key> = s.iter().filter(|x| &x.0 == b"LVLO" && x.1.len() >= 8).map(|x| db.resolve(l.plugin, u32le(&x.1[4..]))).filter(|k| k.is_some()).collect();
-    if s.iter().any(|x| &x.0 == b"LVLF" && x.1.first().is_some_and(|f| f & 4 != 0)) { for i in v { items(db, i, depth + 1, out, example); } } else if let Some(i) = v.first() { *example |= v.len() > 1; items(db, *i, depth + 1, out, example); }
+    if s.iter().any(|x| &x.0 == b"LVLF" && x.1.first().is_some_and(|f| f & 4 != 0)) { for i in v { items(db, i, within, left, out, example); } } else if let Some(i) = v.first() { *example |= v.len() > 1; items(db, *i, within, left, out, example); } within.pop();
 }
 /// The plugin that brought in what a record says now. Later ones that only say the same again don't count.
 fn since<T: PartialEq>(db: &Db, k: Key, l: Loc, says: impl Fn(Loc) -> T) -> u16 { let now = says(l); db.recs.get(&k).and_then(|r| r.1.iter().rev().skip_while(|x| **x != l).take_while(|x| says(**x) == now).last()).unwrap_or(&l).plugin }
@@ -74,10 +78,14 @@ fn since<T: PartialEq>(db: &Db, k: Key, l: Loc, says: impl Fn(Loc) -> T) -> u16 
 fn title(db: &Db, k: Key) -> String { let Some((_, l)) = db.winner(k) else { return String::new() }; let d = db.data(l); let n = subs(&d).iter().find(|x| &x.0 == b"FULL").map(|x| db.name(k, l, b"FULL", x.1)).unwrap_or_default(); if n.trim().is_empty() { db.edid_at(l) } else { n } }
 /// `set`: the outfit SkyPatcher gives them, and its file. Otherwise the one in their record, or in that of the person they take their things from.
 fn outfit(db: &Db, who: Key, at: Option<Loc>, set: Option<&(Key, String)>, races: &[Key]) -> Outfit {
-    let mut o = Outfit::default(); let (mut who, mut at) = (who, at); let mut which = set.map(|s| (s.0, Source::SkyPatcher(s.1.clone()))); let given = |l: Loc| db.resolve(l.plugin, first(&subs(&db.data(l)), &[b"DOFT"])); let holds = |l: Loc| -> Vec<Key> { subs(&db.data(l)).iter().filter(|x| &x.0 == b"INAM").flat_map(|x| x.1.chunks_exact(4)).map(|c| db.resolve(l.plugin, u32le(c))).collect() };
-    for _ in 0..32 { let Some(l) = at.filter(|_| which.is_none()) else { break }; let d = db.data(l); let s = subs(&d); let flags = s.iter().find(|x| &x.0 == b"ACBS").and_then(|x| x.1.get(18..20)).map(u16le).unwrap_or(0); let from = db.resolve(l.plugin, first(&s, &[b"TPLT"]));
-        if flags & 0x100 == 0 || !from.is_some() { which = Some((given(l), Source::Plugin(since(db, who, l, given)))); break; } let Some((t, n)) = db.winner(from) else { break }; if &t != b"NPC_" { o.random = true; return o; } (who, at) = (from, Some(n)); }
-    let mut list = vec![]; if let Some((k, from)) = which { if let Some((_, l)) = db.winner(k).filter(|w| &w.0 == b"OTFT") { for i in holds(l) { items(db, i, 0, &mut list, &mut o.example); } o.by = Some(By { from, changed: Some(since(db, k, l, holds)).filter(|p| *p != k.plugin) }); } }
+    let mut o = Outfit::default(); let (mut who, mut at) = (who, at); let mut which = set.map(|s| (s.0, Source::SkyPatcher(s.1.clone()))); let mut giver = 0;
+    // an outfit of their own, or the person they take it from
+    let given = |l: Loc| -> (bool, Key) { let d = db.data(l); let s = subs(&d); let from = db.resolve(l.plugin, first(&s, &[b"TPLT"])); let takes = from.is_some() && s.iter().find(|x| &x.0 == b"ACBS").and_then(|x| x.1.get(18..20)).is_some_and(|f| u16le(f) & 0x100 != 0); (takes, if takes { from } else { db.resolve(l.plugin, first(&s, &[b"DOFT"])) }) };
+    let holds = |l: Loc| -> Vec<Key> { subs(&db.data(l)).iter().filter(|x| &x.0 == b"INAM").flat_map(|x| x.1.chunks_exact(4)).map(|c| db.resolve(l.plugin, u32le(c))).collect() };
+    // the last one that changed anything on the way to the outfit gives it
+    for _ in 0..32 { let Some(l) = at.filter(|_| which.is_none()) else { break }; let (takes, from) = given(l); giver = giver.max(since(db, who, l, given));
+        if !takes { which = Some((from, Source::Plugin(giver))); break; } let Some((t, n)) = db.winner(from) else { break }; if &t != b"NPC_" { o.random = true; return o; } (who, at) = (from, Some(n)); }
+    let (mut list, mut left) = (vec![], ENTRIES); if let Some((k, from)) = which { if let Some((_, l)) = db.winner(k).filter(|w| &w.0 == b"OTFT") { for i in holds(l) { items(db, i, &mut vec![], &mut left, &mut list, &mut o.example); } o.by = Some(By { from, changed: Some(since(db, k, l, holds)).filter(|p| *p != k.plugin) }); } }
     // nobody wears two things in the same place
     let mut used = 0; for k in list { let (slots, mut v) = armour(db, k, races); if slots & (used | SHIELD) != 0 { continue; } used |= slots; o.names.push(title(db, k)); for a in &mut v { a.of = o.names.len(); } o.worn.extend(v); } o
 }
@@ -110,10 +118,13 @@ fn at_home(t: &mut String) { if t.contains(':') { if let Some((_, x)) = t.split_
 /// The place that decides whether skin is covered: an armour that takes the torso takes the arms and legs with it.
 fn place(slots: u32) -> u32 { [TORSO, HANDS, FEET].into_iter().find(|s| slots & s != 0).unwrap_or(slots) }
 
+fn young(r: &Race) -> bool { r.flags & 4 != 0 || r.edid.to_ascii_lowercase().contains("child") }
+/// Is this a child for any plugin? The race that comes with a face can be from another mod than the record the game uses, so all of them count.
+fn child(db: &Db, n: &Npc, r: &Race) -> bool { young(r) || db.recs.get(&n.key).filter(|x| &x.0 == b"NPC_").into_iter().flat_map(|x| &x.1).map(|l| npc_from(db, n.key, *l).race).chain([n.race]).any(|k| race(db, k).is_some_and(|r| young(&r))) }
 /// Everything on someone but the head. `n`: their look now, whose weight counts.
 pub fn body(g: &Game, c: &Cache, st: &Store, n: &Npc, r: &Race) -> Body {
     use rayon::prelude::*; let db = &g.db; let f = n.female as usize; let (races, bones) = frame(db, r.key); let o = outfit(db, n.key, scene::base_loc_plain(db, st, n.key), g.outfits_from.get(&n.key), &races);
-    let mut b = Body { child: r.flags & 4 != 0 || r.edid.to_ascii_lowercase().contains("child"), random: o.random, example: o.example, by: o.by, ..Default::default() }; if b.random { return b; }
+    let mut b = Body { child: child(db, n, r), random: o.random, example: o.example, by: o.by, ..Default::default() }; if b.random { return b; }
     let bones: HashMap<String, Xf> = match c.nif(&g.vfs, &bones[f]) { Some(n) => n.nodes.iter().map(|x| (x.name.clone(), x.xf)).collect(), None => { b.notes.push(format!("no skeleton {}", bones[f])); return b; } }; let Some(head) = bones.get(HEAD_BONE) else { b.notes.push("a skeleton without a head".into()); return b };
     let skin = armour(db, if n.skin.is_some() { n.skin } else { r.skin }, &races).1; let sets: Vec<(u32, [String; 8])> = skin.iter().filter_map(|a| Some((a.slots, texset(db, a.skin[f])?))).collect();
     let all: Vec<(Layer, &Addon)> = skin.iter().map(|a| (Layer::Skin, a)).chain(o.worn.iter().map(|a| (if a.slots & ON_HEAD != 0 && a.slots & (TORSO | HANDS | FEET) == 0 { Layer::Headgear } else { Layer::Clothes }, a))).filter(|x| x.1.model[f].len() > "meshes\\".len()).collect();
@@ -138,20 +149,29 @@ impl Body {
     pub fn headgear(&self) -> bool { self.parts.iter().any(|p| p.layer == Layer::Headgear) }
     /// `bare`: without clothes. Children are only shown dressed, whatever is asked for, and others only undressed when it is asked for.
     pub fn allowed(&self, bare: bool) -> bool { !self.is_empty() && !self.random && if self.child { self.covered && !bare } else { self.covered || bare } }
-    /// What is drawn of it, and all the places that clothes cover.
-    fn seen(&self, bare: bool, hat: bool) -> (Vec<&Part>, u32) { let on = |p: &&Part| match p.layer { Layer::Skin => true, Layer::Clothes => !bare, Layer::Headgear => !bare && hat }; let used = self.parts.iter().filter(on).filter(|p| p.layer != Layer::Skin).fold(0, |u, p| u | p.slots); (self.parts.iter().filter(on).filter(|p| p.layer != Layer::Skin || used & place(p.slots) == 0).collect(), used) }
+    /// What is drawn of it.
+    fn seen(&self, bare: bool, hat: bool) -> Vec<&Part> { let on = self.on(bare, hat); let used = self.used(bare, hat); self.parts.iter().filter(|p| on(p)).filter(|p| p.layer != Layer::Skin || used & place(p.slots) == 0).collect() }
     /// For each piece that `under` puts behind those of the head: which of `things` it belongs to.
-    pub fn tags(&self, bare: bool, hat: bool) -> Vec<usize> { self.seen(bare, hat).0.iter().map(|p| p.of).collect() }
+    pub fn tags(&self, bare: bool, hat: bool) -> Vec<usize> { self.seen(bare, hat).iter().map(|p| p.of).collect() }
     /// The head with the body under it. None: this can't or must not be shown.
     pub fn under(&self, h: &Head, bare: bool, hat: bool) -> Option<Head> {
-        if !self.allowed(bare) { return None; } let (parts, used) = self.seen(bare, hat);
-        let mut h = h.clone(); if used & HAIR != 0 { h.pieces.retain(|p| p.slot != 3); } let tone = skin_tint(&h.npc, &h.race);
-        h.pieces.extend(parts.into_iter().map(|p| { let mut q = p.piece.clone(); if let (Kind::Skin, Some(t)) = (q.kind, tone) { q.tint = t; } q })); Some(h)
+        let mut o = self.head(h, bare, hat)?; let n = o.pieces.len(); o.pieces.extend(self.seen(bare, hat).into_iter().map(|p| p.piece.clone())); tone(&mut o, n); Some(o)
     }
+    /// Just the head with this body, without the hair that is under a hood. None as in `under`.
+    pub fn head(&self, h: &Head, bare: bool, hat: bool) -> Option<Head> { if !self.allowed(bare) { return None; } let mut h = h.clone(); if self.used(bare, hat) & HAIR != 0 { h.pieces.retain(|p| p.slot != 3); } Some(h) }
+    /// Another face on `made`, whose first `n` pieces are the head; the body stays as it is. Gives how many pieces the head has now. None: it has to be made again.
+    pub fn face(&self, made: &mut Head, n: usize, h: &Head, bare: bool, hat: bool) -> Option<usize> {
+        if skin_tint(&h.npc, &h.race).is_none() && skin_tint(&made.npc, &made.race).is_some() { return None; }
+        let mut new = self.head(h, bare, hat)?; let len = new.pieces.len(); new.pieces.extend(made.pieces.drain(n..)); tone(&mut new, len); *made = new; Some(len)
+    }
+    fn on(&self, bare: bool, hat: bool) -> impl Fn(&Part) -> bool { move |p| match p.layer { Layer::Skin => true, Layer::Clothes => !bare, Layer::Headgear => !bare && hat } }
+    fn used(&self, bare: bool, hat: bool) -> u32 { let on = self.on(bare, hat); self.parts.iter().filter(|p| on(p) && p.layer != Layer::Skin).fold(0, |u, p| u | p.slots) }
     /// Every texture, with or without clothes.
     pub fn textures(&self) -> Vec<&String> { let mut v: Vec<&String> = self.parts.iter().flat_map(|p| &p.piece.tex).filter(|t| !t.is_empty()).collect(); v.sort(); v.dedup(); v }
     pub fn files(&self, g: &Game) -> Files { use rayon::prelude::*; self.textures().into_par_iter().map(|t| (t.clone(), g.vfs.read(t).map(Arc::new))).collect() }
 }
+/// The skin from the `n`th piece on gets the tone of the face.
+pub fn tone(h: &mut Head, n: usize) { let Some(t) = skin_tint(&h.npc, &h.race) else { return }; for p in h.pieces.iter_mut().skip(n).filter(|p| p.kind == Kind::Skin) { p.tint = t; } }
 /// The lowest point of what is drawn, where the feet are.
 pub fn low(h: &Head) -> f32 { h.pieces.iter().filter(|p| p.shape.view.is_none()).flat_map(|p| &p.shape.pos).fold(0.0, |a, p| p[2].min(a)) }
 
@@ -196,6 +216,20 @@ mod tests {
         for (n, l) in [("A.esp", vec![npc(40), otft(40, 10), otft(41, 10)]), ("B.esp", vec![npc(41)]), ("C.esp", vec![npc(41), otft(41, 10)]), ("D.esp", vec![otft(41, 12)])] { d.add(&Vfs::default(), n, Some(plugin(&l, n != "A.esp"))); } assert!(d.problems.is_empty(), "{:?}", d.problems);
         let at = |i: usize| d.recs[&k(60)].1[i]; let of = |l: Loc| outfit(&d, k(60), Some(l), None, &[k(1)]).by; let by = |p, changed| Some(By { from: Source::Plugin(p), changed }); assert_eq!((of(at(0)), of(at(1)), of(at(2))), (by(0, None), by(1, Some(3)), by(1, Some(3))));
     }
+    /// Lists that name themselves or the same lists many times over end soon, and still give what is in them.
+    #[test] fn lists_in_lists() {
+        let mut l = stock(); let all = |v: &[u32]| [vec![sub(b"LVLF", &[4])], v.iter().map(|i| entry(*i)).collect()].concat();
+        l.extend([(b"LVLI", 70, all(&[70, 71, 70, 12, 70])), (b"LVLI", 71, all(&[70, 71, 10, 71]))] as [Rec; 2]); for i in 0..14 { l.push((b"LVLI", 80 + i, if i == 13 { all(&[12]) } else { all(&[81 + i; 12]) })); }
+        l.extend([(b"OTFT", 42, vec![sub(b"INAM", &ids(&[70]))]), (b"OTFT", 43, vec![sub(b"INAM", &ids(&[80]))])] as [Rec; 2]); let d = db(&l); let of = |i| outfit(&d, k(60), None, Some(&(k(i), String::new())), &[k(1)]);
+        let mut v = of(42); v.worn.sort_by(|a, b| a.model[1].cmp(&b.model[1])); assert_eq!(models(&v), ["meshes\\boots_1.nif", "meshes\\robe_1.nif"]); assert_eq!(models(&of(43)), ["meshes\\boots_1.nif"]);
+        let (mut out, mut left) = (vec![], ENTRIES); items(&d, k(80), &mut vec![], &mut left, &mut out, &mut false); assert!(left == 0 && !out.is_empty() && out.len() < ENTRIES as usize);
+    }
+    /// A and later D let someone take the outfit of another person, C gives them their own again. It is the one that A had there all along, but nobody saw it.
+    #[test] fn who_gives_it_through_others() {
+        let mut d = Db::empty(); let otft = |id: u32| -> Rec { (b"OTFT", id, vec![sub(b"INAM", &ids(&[10]))]) }; let own = |id: u32, o: u32| -> Rec { (b"NPC_", id, vec![acbs(0), sub(b"DOFT", &ids(&[o]))]) }; let takes = || -> Rec { (b"NPC_", 60, vec![acbs(0x100), sub(b"TPLT", &ids(&[61])), sub(b"DOFT", &ids(&[40]))]) };
+        for (n, l) in [("A.esp", vec![takes(), own(61, 41), otft(40), otft(41), otft(42)]), ("B.esp", vec![own(61, 42)]), ("C.esp", vec![own(60, 40)]), ("D.esp", vec![takes()])] { d.add(&Vfs::default(), n, Some(plugin(&l, n != "A.esp"))); } assert!(d.problems.is_empty(), "{:?}", d.problems);
+        let of = |i: usize| outfit(&d, k(60), Some(d.recs[&k(60)].1[i]), None, &[k(1)]).by; let by = |p| Some(By { from: Source::Plugin(p), changed: None }); assert_eq!((of(0), of(1), of(2)), (by(1), by(2), by(3)));
+    }
     #[test] fn textures_of_another_pc() { for (a, b) in [("textures\\c:\\games\\skyrim\\data\\textures\\clothes\\robes.dds", "textures\\clothes\\robes.dds"), ("textures\\clothes\\robes.dds", "textures\\clothes\\robes.dds"), ("", "")] { let mut t = a.to_string(); at_home(&mut t); assert_eq!(t, b); } }
     #[test] fn other_textures() { let mut b = ids(&[2, 5]); b.extend(b"Cloth"); b.extend(ids(&[7, 3, 9])); let v = swaps(&db(&[]), 0, &b[..b.len() - 4]); assert_eq!(v, [("Cloth".to_string(), k(7), 3)]); assert!(swaps(&db(&[]), 0, &[1]).is_empty()); }
     fn at(z: f32) -> Xf { Xf { t: Vec3::new(0.0, 0.0, z), ..Xf::ID } }
@@ -211,9 +245,11 @@ mod tests {
         let parts: Vec<Part> = l.iter().map(|(layer, slots, kind)| { let mut q = scene::piece(Shape::bare(), None, true); q.kind = *kind; q.shape.name = format!("{layer:?} {slots}"); q.shape.pos = vec![[0.0; 3]; slots.count_ones() as usize]; q.tex[0] = format!("{slots}.dds"); Part { layer: *layer, slots: *slots, of: if *kind == Kind::Skin { 0 } else { slots.trailing_zeros() as usize }, mesh: format!("{slots}.nif"), piece: q } }).collect();
         Body { things: things(&parts, vec![]), covered: parts.iter().any(|p| p.layer == Layer::Clothes && p.slots & TORSO != 0 && p.piece.kind != Kind::Skin), parts, child, ..Default::default() }
     }
+    fn someone() -> Head {
+        let mut hair = scene::piece(Shape::bare(), None, true); hair.slot = 3; hair.shape.name = "hair".into(); let h = Head { npc: Npc::default(), race: Race::default(), race_morph: String::new(), exported: true, pieces: vec![hair], skin: None, notes: vec![], morphable: false, weighable: false, match_rms: None, mesh: None, paint: None, skin_ok: true, slots: vec![], keep: vec![], fix: None }; h
+    }
     fn shown(b: &Body, bare: bool, hat: bool) -> Option<Vec<String>> {
-        let mut hair = scene::piece(Shape::bare(), None, true); hair.slot = 3; hair.shape.name = "hair".into(); let h = Head { npc: Npc::default(), race: Race::default(), race_morph: String::new(), exported: true, pieces: vec![hair], skin: None, notes: vec![], morphable: false, weighable: false, match_rms: None, mesh: None, paint: None, skin_ok: true, slots: vec![], keep: vec![], fix: None };
-        b.under(&h, bare, hat).map(|h| h.pieces.into_iter().map(|p| p.shape.name).collect())
+        b.under(&someone(), bare, hat).map(|h| h.pieces.into_iter().map(|p| p.shape.name).collect())
     }
     const FORE: u32 = 1 << 4;
     #[test] fn what_is_seen() {
@@ -225,6 +261,16 @@ mod tests {
         assert_eq!((all.tags(false, true), all.tags(false, false), all.tags(true, true)), (vec![0, 2, 7, 1], vec![0, 2, 7], vec![0; 3])); assert_eq!(all.things, [Thing { name: "Body".into(), mesh: format!("{}.nif", TORSO | FORE), texture: format!("{}.dds", TORSO | FORE) }]);
         // nobody is undressed without being asked for it, and boots alone are not clothes
         let some = wearing(&[&skin[..], &[boots]].concat(), false); assert_eq!(shown(&some, false, true), None); assert_eq!(shown(&some, true, true), s(&["hair", &torso, &hands, &feet])); assert_eq!(shown(&wearing(&[], false), true, true), None);
+    }
+    /// A face can come with the race of another mod. Whoever is a child for any of them is one.
+    #[test] fn a_child_for_any_plugin() {
+        let race_of = |id: u32| sub(b"RNAM", &ids(&[id])); let d = db(&[(b"RACE", 1, vec![sub(b"EDID", b"NordRace\0")]), (b"RACE", 2, vec![sub(b"EDID", b"NordRaceChild\0")]), (b"NPC_", 60, vec![race_of(2)]), (b"NPC_", 61, vec![race_of(1)])]);
+        let is = |id: u32, by: u32, face: u32| child(&d, &Npc { key: k(id), race: k(by), ..Default::default() }, &race(&d, k(face)).unwrap()); assert!(is(60, 1, 1)); assert!(is(61, 2, 1)); assert!(is(61, 1, 2)); assert!(!is(61, 1, 1));
+    }
+    /// Another face on the same body is the same as making both again.
+    #[test] fn another_face() {
+        let b = wearing(&[(Layer::Skin, HANDS, Kind::Skin), (Layer::Clothes, TORSO, Kind::Plain), (Layer::Headgear, HAIR, Kind::Plain)], false); let names = |h: &Head| h.pieces.iter().map(|p| p.shape.name.clone()).collect::<Vec<_>>(); let mut brow = scene::piece(Shape::bare(), None, true); brow.slot = 6; brow.shape.name = "brow".into();
+        let mut other = someone(); other.pieces.insert(0, brow); for hat in [true, false] { let n = b.head(&someone(), false, hat).unwrap().pieces.len(); let mut h = b.under(&someone(), false, hat).unwrap(); assert_eq!(b.face(&mut h, n, &other, false, hat), Some(n + 1)); assert_eq!(names(&h), names(&b.under(&other, false, hat).unwrap())); assert_eq!(b.face(&mut h, n + 1, &someone(), false, hat), Some(n)); assert_eq!(names(&h), names(&b.under(&someone(), false, hat).unwrap())); }
     }
     #[test] fn children_stay_dressed() {
         let skin = (Layer::Skin, TORSO, Kind::Skin); let dressed = wearing(&[skin, (Layer::Clothes, TORSO, Kind::Plain)], true); assert_eq!(shown(&dressed, false, true).map(|v| v.len()), Some(2)); assert_eq!(shown(&dressed, true, true), None);

@@ -1,6 +1,7 @@
 //! Names beside a person in the big preview: which of their things can be seen from here, the point on each that its line goes to, and room for the names.
-use crate::scene::Head;
+use crate::{dds, scene::{Head, Piece}};
 use glam::{Mat4, Vec3};
+use std::collections::HashMap;
 
 /// The person is drawn this many points high, only to see what is in front.
 const ROWS: usize = 400;
@@ -19,15 +20,31 @@ pub struct Marks { /// from the top down
 /// Where a point is in the picture: 0, 0 is the top left and 1, 1 the bottom right. None: behind the eye.
 pub fn on_picture(m: &Mat4, p: Vec3) -> Option<Vec3> { let c = *m * p.extend(1.0); (c.w > 1.0).then(|| Vec3::new((c.x / c.w + 1.0) / 2.0, (1.0 - c.y / c.w) / 2.0, c.z / c.w)) }
 
-/// `tags`: which thing each of the last pieces of `h` belongs to; those before them are the head. `wide`: width of the picture for a height of 1. `clear`: the part of the width that names can cover on each side, where no line ends if it can be helped. None: nothing of the person is in the picture.
-pub fn find(h: &Head, tags: &[usize], m: &Mat4, wide: f32, clear: f32) -> Option<Marks> {
+/// How solid a texture is, in a small size.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Mask { w: usize, h: usize, a: Vec<u8> }
+impl Mask {
+    pub fn read(raw: &[u8]) -> Option<Mask> {
+        const MOST: usize = 256; let mut d = dds::parse(raw)?; if d.cube { return None; } d.mips = d.held(); while d.mips > 1 && d.w.max(d.h) > MOST { d.data = d.data.get(d.fmt.size(d.w, d.h)..)?; (d.w, d.h) = ((d.w / 2).max(1), (d.h / 2).max(1)); d.mips -= 1; }
+        let i = d.decode()?; Some(Mask { w: i.w, h: i.h, a: i.px.chunks_exact(4).map(|p| p[3]).collect() })
+    }
+    fn at(&self, u: f32, v: f32) -> u8 { let i = |t: f32, n: usize| ((t.rem_euclid(1.0) * n as f32) as usize).min(n.saturating_sub(1)); self.a.get(i(v, self.h) * self.w + i(u, self.w)).copied().unwrap_or(255) }
+}
+pub type Masks = HashMap<String, Option<Mask>>;
+/// How solid a piece has to be at a point to be seen there and to hide what is behind it. None: it has no holes. Glass and veils count when they are more than half solid.
+fn solid(p: &Piece) -> Option<u8> { let (f, t) = p.shape.alpha?; if f & 1 != 0 { Some(128) } else if f & 0x200 != 0 { Some(t.max(1)) } else { None } }
+/// The textures that `find` needs a mask of.
+pub fn needed(h: &Head) -> Vec<&String> { let mut v: Vec<&String> = h.pieces.iter().filter(|p| p.shape.mat.is_some() && solid(p).is_some()).map(|p| &p.tex[0]).filter(|t| !t.is_empty()).collect(); v.sort(); v.dedup(); v }
+/// `tags`: which thing each of the last pieces of `h` belongs to; those before them are the head. `wide`: width of the picture for a height of 1. `clear`: the part of the width that names can cover on each side, where no line ends if it can be helped. `masks`: where the textures have holes. None: nothing of the person is in the picture.
+pub fn find(h: &Head, tags: &[usize], m: &Mat4, wide: f32, clear: f32, masks: &Masks) -> Option<Marks> {
     let cols = ((ROWS as f32 * wide) as usize).clamp(1, ROWS * 4); let size = Vec3::new(cols as f32, ROWS as f32, 1.0); let mut near = vec![(f32::MAX, None); cols * ROWS]; let first = h.pieces.len().saturating_sub(tags.len());
     for (i, p) in h.pieces.iter().enumerate() {
+        let Some(mat) = &p.shape.mat else { continue }; let one_side = mat.flags2 & 0x10 == 0; let holes = solid(p).and_then(|s| Some((s, masks.get(&p.tex[0])?.as_ref()?))); let uv = |i: u16| p.shape.uv.get(i as usize).copied().unwrap_or_default(); // drawn as in `render.rs`
         let tag = i.checked_sub(first).map(|i| tags[i]); let v: Vec<Option<Vec3>> = p.shape.pos.iter().map(|q| on_picture(m, p.shape.view.map_or((*q).into(), |x| x.apply((*q).into()))).map(|q| q * size)).collect();
-        for t in &p.shape.tris { let [Some(a), Some(b), Some(c)] = t.map(|i| v.get(i as usize).copied().flatten()) else { continue }; let (lo, hi) = (a.min(b).min(c), a.max(b).max(c)); let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x); if area == 0.0 || !area.is_finite() { continue; }
+        for t in &p.shape.tris { let [Some(a), Some(b), Some(c)] = t.map(|i| v.get(i as usize).copied().flatten()) else { continue }; let (lo, hi) = (a.min(b).min(c), a.max(b).max(c)); let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x); if area == 0.0 || !area.is_finite() || one_side && area > 0.0 { continue; } // seen from behind
             let range = |lo: f32, hi: f32, n: usize| (lo - 0.5).ceil().max(0.0) as usize..((hi - 0.5).floor() + 1.0).clamp(0.0, n as f32) as usize;
             for y in range(lo.y, hi.y, ROWS) { for x in range(lo.x, hi.x, cols) { let (px, py) = (x as f32 + 0.5, y as f32 + 0.5); let v = ((px - a.x) * (c.y - a.y) - (py - a.y) * (c.x - a.x)) / area; let w = ((b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x)) / area; if v < 0.0 || w < 0.0 || v + w > 1.0 { continue; }
-                let z = a.z + (b.z - a.z) * v + (c.z - a.z) * w; let n = &mut near[y * cols + x]; if z < n.0 { *n = (z, tag); } } } }
+                let z = a.z + (b.z - a.z) * v + (c.z - a.z) * w; let n = &mut near[y * cols + x]; if z < n.0 && holes.is_none_or(|(s, m)| { let [p, q, r] = t.map(uv); let at = |k: usize| p[k] + (q[k] - p[k]) * v + (r[k] - p[k]) * w; m.at(at(0), at(1)) >= s }) { *n = (z, tag); } } } }
     }
     let back = m.inverse(); let mut seen: Vec<Vec<Vec3>> = vec![]; let mut ends: Option<[Vec3; 2]> = None;
     for (i, (z, tag)) in near.into_iter().enumerate().filter(|n| n.1.0 < f32::MAX) { let p = Vec3::new((i % cols) as f32 + 0.5, (i / cols) as f32 + 0.5, z); let e = ends.get_or_insert([p; 2]); if p.x < e[0].x { e[0] = p; } if p.x > e[1].x { e[1] = p; } if let Some(t) = tag { if seen.len() <= t { seen.resize(t + 1, vec![]); } seen[t].push(p); } }
@@ -50,10 +67,10 @@ pub fn stack(v: &[(f32, f32)], top: f32, bottom: f32, gap: f32) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{face::{Npc, Race}, nif::Shape, render::Camera, scene};
+    use crate::{face::{Npc, Race}, nif::{Material, Shape}, render::Camera, scene};
     /// Squares that face the front: middle, half its size and how far forward.
     fn person(l: &[&[(f32, f32, f32, f32)]]) -> Head {
-        let pieces = l.iter().map(|l| { let mut s = Shape::bare(); for (x, z, r, y) in *l { let n = s.pos.len() as u16; s.pos.extend([[x - r, *y, z - r], [x + r, *y, z - r], [x + r, *y, z + r], [x - r, *y, z + r]]); s.tris.extend([[n, n + 1, n + 2], [n, n + 2, n + 3]]); } scene::piece(s, None, true) }).collect();
+        let pieces = l.iter().map(|l| { let mut s = Shape::bare(); for (x, z, r, y) in *l { let n = s.pos.len() as u16; s.pos.extend([[x - r, *y, z - r], [x + r, *y, z - r], [x + r, *y, z + r], [x - r, *y, z + r]]); s.tris.extend([[n, n + 1, n + 2], [n, n + 2, n + 3]]); } s.mat = Some(Material { flags2: 0x10, ..Default::default() }); s.uv = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]].repeat(s.pos.len() / 4); scene::piece(s, None, true) }).collect();
         Head { npc: Npc::default(), race: Race::default(), race_morph: String::new(), exported: true, pieces, skin: None, notes: vec![], morphable: false, weighable: false, match_rms: None, mesh: None, paint: None, skin_ok: true, slots: vec![], keep: vec![], fix: None }
     }
     fn look(yaw: f32) -> Mat4 { Camera { yaw, pitch: 0.0, dist: 300.0, pan: [0.0, -40.0] }.matrix(1.0).0 }
@@ -61,17 +78,29 @@ mod tests {
     fn things(m: &Marks) -> Vec<usize> { let mut v: Vec<usize> = m.all.iter().map(|m| m.thing).collect(); v.sort(); v }
     #[test] fn only_what_is_seen() {
         let cape: &[_] = &[(0.0, -45.0, 28.0, -5.0)]; let shirt: &[_] = &[(0.0, -40.0, 10.0, -1.0)]; let h = person(&[HEAD, ROBE, BOOTS, cape, shirt]); let tags = [1, 2, 3, 4];
-        assert_eq!(things(&find(&h, &tags, &look(0.0), 1.0, 0.0).unwrap()), [1, 2]); assert_eq!(things(&find(&h, &tags, &look(std::f32::consts::PI), 1.0, 0.0).unwrap()), [1, 2, 3]);
+        assert_eq!(things(&find(&h, &tags, &look(0.0), 1.0, 0.0, &Masks::new()).unwrap()), [1, 2]); assert_eq!(things(&find(&h, &tags, &look(std::f32::consts::PI), 1.0, 0.0, &Masks::new()).unwrap()), [1, 2, 3]);
         // away from the camera, and an empty picture
-        let far = Camera { pan: [900.0, 0.0], ..Default::default() }.matrix(1.0).0; assert!(find(&h, &tags, &far, 1.0, 0.0).is_none()); assert!(find(&person(&[]), &[], &look(0.0), 1.0, 0.0).is_none());
+        let far = Camera { pan: [900.0, 0.0], ..Default::default() }.matrix(1.0).0; assert!(find(&h, &tags, &far, 1.0, 0.0, &Masks::new()).is_none()); assert!(find(&person(&[]), &[], &look(0.0), 1.0, 0.0, &Masks::new()).is_none());
+    }
+    /// Helpers that are never drawn hide nothing and have no name, and neither has the back of something with one side.
+    #[test] fn only_what_is_drawn() {
+        let front: &[_] = &[(0.0, -45.0, 30.0, 9.0)]; let mut h = person(&[HEAD, ROBE, front]); let see = |h: &Head| things(&find(h, &[1, 2], &look(0.0), 1.0, 0.0, &Masks::new()).unwrap()); assert_eq!(see(&h), [2]);
+        let mat = h.pieces[2].shape.mat.take(); assert_eq!(see(&h), [1]); h.pieces[2].shape.mat = mat; h.pieces[2].shape.mat.as_mut().unwrap().flags2 = 0; assert_eq!(see(&h), [1]); for t in &mut h.pieces[2].shape.tris { t.swap(1, 2); } assert_eq!(see(&h), [2]);
+    }
+    /// Through the left half of this cape the robe is seen, and each line ends where its thing is.
+    #[test] fn holes() {
+        let front: &[_] = &[(0.0, -45.0, 30.0, 9.0)]; let mut h = person(&[HEAD, ROBE, front]); h.pieces[2].tex[0] = "cape".into(); let masks: Masks = [("cape".to_string(), Some(Mask { w: 2, h: 1, a: vec![100, 200] }))].into(); let m = look(0.0);
+        for (alpha, seen) in [(None, vec![2]), (Some((0x200, 90)), vec![2]), (Some((0x200, 150)), vec![1, 2]), (Some((0x200, 201)), vec![1]), (Some((1, 0)), vec![1, 2])] { h.pieces[2].shape.alpha = alpha; let f = find(&h, &[1, 2], &m, 1.0, 0.0, &masks).unwrap(); assert_eq!(things(&f), seen, "{alpha:?}"); assert_eq!(needed(&h).len(), alpha.is_some() as usize); if seen.len() == 2 { for k in &f.all { assert_eq!(k.at.x < 0.0, k.thing == 1, "{k:?}"); } } }
+        // a texture that could not be read has no holes
+        assert_eq!(things(&find(&h, &[1, 2], &m, 1.0, 0.0, &Masks::new()).unwrap()), [2]);
     }
     /// The line ends on the thing itself, not between two boots, and names are shared out between the sides.
     #[test] fn on_the_thing() {
-        let glove: &[_] = &[(-45.0, -40.0, 5.0, 0.0)]; let other: &[_] = &[(45.0, -40.0, 5.0, 0.0)]; let h = person(&[HEAD, ROBE, BOOTS, glove, other]); let m = look(0.0); let f = find(&h, &[1, 2, 3, 4], &m, 1.0, 0.0).unwrap(); let of = |t| *f.all.iter().find(|m| m.thing == t).unwrap();
+        let glove: &[_] = &[(-45.0, -40.0, 5.0, 0.0)]; let other: &[_] = &[(45.0, -40.0, 5.0, 0.0)]; let h = person(&[HEAD, ROBE, BOOTS, glove, other]); let m = look(0.0); let f = find(&h, &[1, 2, 3, 4], &m, 1.0, 0.0, &Masks::new()).unwrap(); let of = |t| *f.all.iter().find(|m| m.thing == t).unwrap();
         for (t, l) in [(1, ROBE), (2, BOOTS), (3, glove), (4, other)] { let p = of(t).at; assert!(p.y.abs() < 0.2 && l.iter().any(|q| (p.x - q.0).abs() <= q.2 + 0.1 && (p.z - q.1).abs() <= q.2 + 0.1), "{t} {p}"); }
         let x = |p: Vec3| on_picture(&m, p).unwrap().x; assert!(of(3).left != of(4).left && of(1).left != of(2).left); for k in &f.all { assert_eq!(k.left, x(k.at) < 0.5, "{k:?}"); } assert!((x(f.ends[0]) - x(f.ends[1])).abs() > 0.5 && x(f.ends[0]) < x(f.ends[1]));
         // close by, no line ends under the names at the sides, unless there is nothing of the thing in between
-        let near = Camera { yaw: 0.0, pitch: 0.0, dist: 230.0, pan: [0.0, -40.0] }.matrix(1.0).0; let x = |f: &Marks, t| on_picture(&near, f.all.iter().find(|m| m.thing == t).unwrap().at).unwrap().x; let (a, b) = (find(&h, &[1, 2, 3, 4], &near, 1.0, 0.0).unwrap(), find(&h, &[1, 2, 3, 4], &near, 1.0, 0.45).unwrap()); assert!((x(&a, 1) - 0.5).abs() > 0.1 && (x(&b, 1) - 0.5).abs() < 0.05 && x(&a, 3) == x(&b, 3));
+        let near = Camera { yaw: 0.0, pitch: 0.0, dist: 230.0, pan: [0.0, -40.0] }.matrix(1.0).0; let x = |f: &Marks, t| on_picture(&near, f.all.iter().find(|m| m.thing == t).unwrap().at).unwrap().x; let (a, b) = (find(&h, &[1, 2, 3, 4], &near, 1.0, 0.0, &Masks::new()).unwrap(), find(&h, &[1, 2, 3, 4], &near, 1.0, 0.45, &Masks::new()).unwrap()); assert!((x(&a, 1) - 0.5).abs() > 0.1 && (x(&b, 1) - 0.5).abs() < 0.05 && x(&a, 3) == x(&b, 3));
     }
     #[test] fn names_in_a_column() {
         assert_eq!(stack(&[(50.0, 20.0), (100.0, 20.0)], 0.0, 200.0, 5.0), [40.0, 90.0]); assert_eq!(stack(&[(50.0, 20.0), (52.0, 20.0)], 0.0, 200.0, 5.0), [40.0, 65.0]); assert_eq!(stack(&[(5.0, 20.0), (190.0, 20.0), (199.0, 20.0)], 10.0, 200.0, 5.0), [10.0, 155.0, 180.0]);
