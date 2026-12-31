@@ -51,7 +51,7 @@ void main(){
   vec3 al=lin(c); bool skin=kind==0||kind==2;
   vec3 L=normalize(key); float k=dot(N,L);
   vec3 kd = skin ? vec3(clamp((k+0.32)/1.32,0.0,1.0),clamp((k+0.14)/1.14,0.0,1.0),clamp((k+0.08)/1.08,0.0,1.0)) : vec3(clamp((k+0.15)/1.15,0.0,1.0));
-  float under = skin ? mix(0.62,1.0,smoothstep(-11.5,-6.5,wp.z)) : 1.0;
+  float under = skin && fade>0.5 ? mix(0.62,1.0,smoothstep(-11.5,-6.5,wp.z)) : 1.0;
   vec3 col=al*(keyc*kd*under + fillc*max(dot(N,normalize(fill)),0.0) + mix(ground,sky,N.z*0.5+0.5));
   vec3 H=normalize(L+V); float g = kind==1 ? 28.0 : clamp(gloss,8.0,300.0);
   float nh=max(dot(N,H),0.0); float fr=pow(1.0-max(dot(N,V),0.0),4.0);
@@ -120,7 +120,8 @@ fn small(raw: &[u8]) -> Option<Vec<u8>> {
     Some(o)
 }
 
-pub struct Drawn { meshes: Vec<Mesh>, skin: Option<glow::Texture> }
+pub struct Drawn { meshes: Vec<Mesh>, skin: Option<glow::Texture>, /// there is a body under the head, so the neck does not fade away
+    pub whole: bool }
 impl Renderer {
     pub fn new(gl: &glow::Context) -> Result<Self, String> { unsafe {
         let v = gl.version(); let name = gl.get_parameter_string(glow::RENDERER); let about = format!("OpenGL {}.{}{}, {name}", v.major, v.minor, if v.is_embedded { " ES" } else { "" }); let low = name.to_lowercase();
@@ -160,7 +161,7 @@ impl Renderer {
         }).collect();
         let skin = h.skin.as_ref().map(|(w, px)| { let t = gl.create_texture().unwrap(); gl.bind_texture(glow::TEXTURE_2D, Some(t)); gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, *w as i32, *w as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(px))); gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32); t });
         gl.bind_buffer(glow::ARRAY_BUFFER, None); gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
-        Drawn { meshes, skin }
+        Drawn { meshes, skin, whole: false }
     } }
     pub fn update(&self, gl: &glow::Context, h: &Head, d: &Drawn) { unsafe { for (p, m) in h.pieces.iter().zip(&d.meshes) { gl.bind_buffer(glow::ARRAY_BUFFER, Some(m.vbo)); gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytemuck::cast_slice(&Self::verts(p))); } gl.bind_buffer(glow::ARRAY_BUFFER, None); } }
     pub fn free(&self, gl: &glow::Context, d: Drawn) { unsafe { for m in d.meshes { gl.delete_vertex_array(m.vao); gl.delete_buffer(m.vbo); gl.delete_buffer(m.ibo); } if let Some(t) = d.skin { gl.delete_texture(t); } } }
@@ -199,12 +200,12 @@ impl Renderer {
         let c = Vec3::new(0.0, 2.0, 0.8); let dir = Vec3::new(cam.yaw.sin() * cam.pitch.cos(), cam.yaw.cos() * cam.pitch.cos(), cam.pitch.sin());
         let right = Vec3::Z.cross(dir).normalize(); let up = dir.cross(right);
         let at = c + right * cam.pan[0] + up * cam.pan[1]; let eye = at + dir * cam.dist;
-        let mvp = Mat4::perspective_rh_gl(26f32.to_radians(), t.w as f32 / t.h as f32, 1.0, 400.0) * Mat4::look_at_rh(eye, at, Vec3::Z);
+        let mvp = Mat4::perspective_rh_gl(26f32.to_radians(), t.w as f32 / t.h as f32, 1.0, (cam.dist + 280.0).max(400.0)) * Mat4::look_at_rh(eye, at, Vec3::Z);
         gl.uniform_matrix_4_f32_slice(u(p, "mvp").as_ref(), false, &mvp.to_cols_array()); gl.uniform_3_f32(u(p, "eye").as_ref(), eye.x, eye.y, eye.z);
         // the key light follows the camera a little so faces stay readable while turning
         let turn = |v: [f32; 3], a: f32| { let (s, c) = (a.sin(), a.cos()); [v[0] * c + v[1] * s, v[1] * c - v[0] * s, v[2]] };
         for (n, v) in [("key", turn(l[0], cam.yaw)), ("keyc", l[1]), ("fill", turn(l[2], cam.yaw)), ("fillc", l[3]), ("rim", turn(l[4], cam.yaw)), ("rimc", l[5]), ("sky", l[6]), ("ground", l[7])] { gl.uniform_3_f32_slice(u(p, n).as_ref(), &v); }
-        gl.uniform_3_f32_slice(u(p, "c0").as_ref(), &l[8]); gl.uniform_3_f32_slice(u(p, "c1").as_ref(), &l[9]); gl.uniform_2_f32(u(p, "res").as_ref(), t.w as f32, t.h as f32); gl.uniform_1_f32(u(p, "fade").as_ref(), 1.0);
+        gl.uniform_3_f32_slice(u(p, "c0").as_ref(), &l[8]); gl.uniform_3_f32_slice(u(p, "c1").as_ref(), &l[9]); gl.uniform_2_f32(u(p, "res").as_ref(), t.w as f32, t.h as f32); gl.uniform_1_f32(u(p, "fade").as_ref(), if d.whole { 0.0 } else { 1.0 });
         for i in 0..5 { gl.uniform_1_i32(u(p, &format!("t{i}")).as_ref(), i); }
         let mut order: Vec<usize> = (0..h.pieces.len()).collect();
         let class = |i: &usize| { let s = &h.pieces[*i].shape; let f = s.alpha.map(|a| a.0).unwrap_or(0); if f & 1 != 0 { 2 } else { (f & 0x200 != 0) as i32 } };
