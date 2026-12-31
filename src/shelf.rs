@@ -17,12 +17,12 @@ fn read(c: &Core, k: Key, s: Option<Arc<Sliders>>) -> Read {
     let mut v: Vec<Row> = all.into_iter().filter(|f| preset::fits(g, &c.cache, f, n.race, n.female)).map(|f| { let r = f.race.and_then(|r| race(&g.db, r)); Row { own: f.race.is_some() && f.race == Some(n.race), race: r.map(|r| if r.name.is_empty() { r.edid } else { r.name }).unwrap_or_default(), found: f } }).collect(); v.sort_by_key(|r| !r.own); let others = of - v.len(); (v, others, s)
 }
 /// The name of the preset someone's face is from.
-pub(super) fn worn_preset(c: &Core, k: Key) -> Option<String> { c.store.pick(k).filter(|p| p.is_face()).and_then(|p| preset::name_of(&p.from).map(|n| n.to_string())) }
+pub(super) fn worn_preset(c: &Core, k: Key) -> Option<String> { c.store.pick(k).filter(|p| p.is_face()).and_then(|p| preset::name_of(npcstudio::high::plain(&p.from)).map(|n| n.to_string())) }
 /// In front of the name of a mod: presets are remembered under the name of their file.
-pub(super) fn plain_from(from: &str) -> String { preset::name_of(from).map(|n| format!("{n} (preset)")).unwrap_or_else(|| from.into()) }
+pub(super) fn plain_from(from: &str) -> String { if let Some(f) = npcstudio::high::name_of(from) { return format!("{}, high poly", plain_from(f)); } preset::name_of(from).map(|n| format!("{n} (preset)")).or_else(|| npcstudio::copy::name_of(from).map(|n| format!("{n} (copied)"))).unwrap_or_else(|| from.into()) }
 
 impl App {
-    pub(super) fn open_shelf(&mut self, gl: &glow::Context) { if self.saving.is_some() { return; } self.close_picker(gl); self.close_shelf(gl); self.palette = None; self.shelf = Some(Shelf::default()); }
+    pub(super) fn open_shelf(&mut self, gl: &glow::Context) { if self.saving.is_some() { return; } self.close_picker(gl); self.close_shelf(gl); self.close_copying(); self.palette = None; self.shelf = Some(Shelf::default()); }
     pub(super) fn close_shelf(&mut self, gl: &glow::Context) { if let Some(s) = self.shelf.take() { free(gl, s.thumbs); self.queue.jobs.lock().unwrap().retain(|j| !matches!(j, Job::Task("preset picture", _))); } }
     /// The list for this person, read in the background. Files are looked for every time, because presets come and go.
     fn read_shelf(&mut self, k: Key) {

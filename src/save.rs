@@ -119,7 +119,7 @@ pub fn mesh(g: &Game, o: &Head, h: &Head, tint_path: Option<&str>) -> Result<Vec
     }
     let recolored = h.npc.hair_color != o.npc.hair_color; let toned = skin_tint(&h.npc, &o.race) != skin_tint(&o.npc, &o.race);
     let parts: Vec<Part> = plan.iter().map(|(d, s, i)| { let p = &h.pieces[*i];
-        let mut tex = if p.new { scene::part_textures(&g.db, &h.npc, p.part.as_ref().unwrap()) } else { vec![] }; if p.kind == Kind::Face { if let Some(t) = tint_path { tex.push((6, t.to_string())); } }
+        let mut tex = if p.new { scene::part_textures(&g.db, &h.npc, p.part.as_ref().unwrap()) } else { vec![] }; tex.extend(p.over.iter().cloned()); if p.kind == Kind::Face { if let Some(t) = tint_path { tex.push((6, t.to_string())); } }
         Part { src: d.as_deref().or(base.as_ref()).unwrap(), shape: *s, name: p.shape.name.clone(), pos: &p.shape.pos, tex: (!tex.is_empty()).then_some(tex), fresh: p.new, tint: ((p.kind == Kind::Hair && (p.new || recolored)) || (p.kind == Kind::Skin && (p.new || toned))).then_some(p.tint) } }).collect();
     let id = facegen_paths(&g.db, h.npc.key).0; let out = nifw::assemble(&id[id.rfind('\\').map(|i| i + 1).unwrap_or(0)..].to_ascii_uppercase(), &parts)?;
     // read it back the way the game's files are read

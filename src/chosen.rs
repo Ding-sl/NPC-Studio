@@ -19,7 +19,9 @@ pub struct Pick { /// the mod in words, as in `Version::from`
 impl Pick {
     pub fn new(db: &Db, v: Version) -> Pick { Pick { from: v.from.clone(), plugin: db.plugins[v.loc.plugin as usize].name.clone(), base: Base::New(Box::new(v)), news: None } }
     /// The face a RaceMenu preset makes. It is remembered under the name of the preset file.
-    pub fn preset(name: &str, w: crate::preset::Worn) -> Pick { let from = format!("{name}{}", crate::preset::EXT); Pick { from: from.clone(), plugin: String::new(), news: None, base: Base::New(Box::new(Version { from, official: false, source: Source::Made(std::sync::Arc::new(w.made)), loc: w.loc, look: w.look, fit: 1.0, also: vec![], top: false })) } }
+    pub fn preset(name: &str, w: crate::preset::Worn) -> Pick { Pick::made(format!("{name}{}", crate::preset::EXT), w) }
+    /// A finished face that no mod ships.
+    pub fn made(from: String, w: crate::preset::Worn) -> Pick { Pick { from: from.clone(), plugin: String::new(), news: None, base: Base::New(Box::new(Version { from, official: false, source: Source::Made(std::sync::Arc::new(w.made)), loc: w.loc, look: w.look, fit: 1.0, also: vec![], top: false })) } }
     pub fn order() -> Pick { Pick { from: String::new(), plugin: String::new(), base: Base::Order, news: None } }
     /// A mod's face, rather than whatever the load order gives.
     pub fn is_face(&self) -> bool { !matches!(self.base, Base::Order) }
@@ -40,10 +42,12 @@ impl Store {
     pub fn moved(&self) -> Vec<Key> { let v: Vec<Key> = self.chosen.now.read().unwrap().keys().copied().collect(); v.into_iter().filter(|k| self.pick_moved(*k)).collect() }
     /// Choose a face; `Order` for the load order's. What the saved mod has anyway is not a change.
     pub fn choose(&self, k: Key, p: Pick) -> Option<Pick> {
-        let had = self.pick_saved(k); let p = match (&p.base, had) { (Base::New(v), Some(h)) if h.news != Some(News::Changed) && (v.from == h.from || v.also.contains(&h.from)) && self.same_made(v) => Some(h), (Base::Order, None) if self.outdated(k).is_none_or(|s| s.on_new) => None, _ => Some(p) }; self.put_pick(k, p)
+        let had = self.pick_saved(k); let p = match (&p.base, had) { (Base::New(v), Some(h)) if h.news != Some(News::Changed) && (v.from == h.from || v.also.contains(&h.from)) && self.same_made(v, &h) => Some(h), (Base::Order, None) if self.outdated(k).is_none_or(|s| s.on_new) => None, _ => Some(p) }; self.put_pick(k, p)
     }
-    /// A preset can have been saved again in RaceMenu since its face was saved here.
-    fn same_made(&self, v: &Version) -> bool { let Source::Made(m) = &v.source else { return true }; self.kept(&m.file).is_some_and(|b| b == m.mesh) }
+    /// A preset can have been saved again in RaceMenu since its face was saved here, and a person whose look was copied can look different by now.
+    fn same_made(&self, v: &Version, had: &Pick) -> bool { let Source::Made(m) = &v.source else { return true }; if had.look().is_none_or(|l| l.skin != v.look.skin || !same_look(l, &v.look)) || self.kept(&m.file).is_none_or(|b| Some(b) != m.mesh.read()) { return false; }
+        // paint and skin color are only in the picture
+        let f = m.file.replace("meshes", "textures").replace("facegeom", "facetint").replace(".nif", ".dds"); self.kept(&f).or_else(|| std::fs::read(real(&self.dir.join(crate::save::os(&f)), self.notes())?).ok()).is_some_and(|b| Some(b) == m.skin.read()) }
     /// Set the choice as it is, for undoing. Gives back what was there.
     pub fn put_pick(&self, k: Key, p: Option<Pick>) -> Option<Pick> { let mut w = self.chosen.now.write().unwrap(); match p { Some(p) => w.insert(k, p), None => w.remove(&k) } }
     /// What Save wrote is in effect now.
@@ -63,7 +67,7 @@ impl Store {
         *self.chosen.now.write().unwrap() = m.clone(); *self.chosen.saved.write().unwrap() = m;
     }
     fn news(&self, vfs: &Vfs, from: &str, f: &str, looks: Option<(&Npc, &Npc)>) -> Option<News> {
-        if crate::preset::name_of(from).is_some() { return None; } // a preset's face is finished, whatever happens to the preset
+        if crate::copy::made(from).is_some() { return None; } // a face made here is finished, whatever happens to the preset or person it is from
         let folder = self.below.iter().filter(|r| self.label(r) == from).find_map(|r| find(r, f, self.notes())).and_then(|p| std::fs::read(p).ok());
         let Some(now) = folder.or_else(|| (0..vfs.archives.len()).rev().filter(|i| crate::faces::stem(vfs, *i) == from).find_map(|i| vfs.archives[i].read(f))) else { return (!self.below.is_empty()).then_some(News::Gone) };
         // other pieces mean another mesh too, so only the rest of the look is compared
@@ -86,7 +90,9 @@ pub fn graft(db: &Db, now: &Npc, face: &Npc) -> Npc {
     if face.race != now.race { if let (Some(a), Some(b)) = (race(db, face.race), race(db, now.race)) { let (a, b) = (&a.sex[now.female as usize], &b.sex[now.female as usize]);
         // what the face's own race wears by itself has to be named now, and skin layers are numbered differently for each race
         let have: Vec<u32> = n.parts.iter().filter_map(|k| head_part(db, *k)).map(|h| h.kind).collect(); for (_, k) in &a.parts { if head_part(db, *k).is_some_and(|h| h.kind == 0 || !have.contains(&h.kind)) && !n.parts.contains(k) && !b.parts.iter().any(|p| p.1 == *k) { n.parts.push(*k); } }
-        let file = |s: &RaceSex, i: u16| s.tints.iter().find(|m| m.index == i).map(|m| m.file.clone()); n.tints.retain(|t| file(a, t.index).is_some() && file(a, t.index) == file(b, t.index)); if !n.hair_color.is_some() { n.hair_color = a.hair_default; } } } n
+        let file = |s: &RaceSex, i: u16| s.tints.iter().find(|m| m.index == i).map(|m| m.file.clone()); n.tints.retain(|t| file(a, t.index).is_some() && file(a, t.index) == file(b, t.index)); if !n.hair_color.is_some() { n.hair_color = a.hair_default; } }
+        // with a skin that is not made for their race they would have no body
+        if n.skin.is_some() && crate::body::bare(db, n.skin, now.race, now.female).is_none() { n.skin = now.skin; } } n
 }
 /// The person without our edits: the load order's record, wearing the chosen face when there is one.
 pub fn untouched(db: &Db, st: &Store, k: Key, p: &Pick) -> Option<Npc> { let n = npc_from(db, k, base_loc_plain(db, st, k)?); Some(match p.look() { Some(f) => graft(db, &n, f), None => n }) }

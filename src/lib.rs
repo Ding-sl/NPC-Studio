@@ -1,7 +1,9 @@
 pub mod bc7;
-pub mod outfit;
+pub mod body;
 pub mod bsa;
 pub mod chosen;
+pub mod copy;
+pub mod high;
 pub mod dds;
 pub mod esp;
 pub mod espw;
@@ -16,6 +18,7 @@ pub mod moving;
 pub mod nif;
 pub mod nifw;
 pub mod old;
+pub mod outfit;
 pub mod places;
 pub mod preset;
 pub mod render;

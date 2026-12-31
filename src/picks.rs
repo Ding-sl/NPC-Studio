@@ -19,10 +19,8 @@ pub(super) fn hair_colors(ui: &mut Ui, c: &Core, o: &Open, pick: &mut Option<Key
     // the latest color from behind More keeps its place at the front while this person is open, so nothing moves under the mouse when another one is tried
     if other(on).is_some() { ui.data_mut(|d| d.insert_temp(last, on)); } let first = other(ui.data(|d| d.get_temp(last)).unwrap_or_else(|| worn_color(o, &o.orig.npc)));
     let mut draw = |ui: &mut Ui, s: &Shade| if swatch(ui, s.seen, s.key == on, &s.name).clicked() && s.key != on { *pick = Some(s.key); };
-    ui.push_id("front", |ui| swatches(ui, |ui| for s in first.into_iter().chain(&p.front) { draw(ui, s); }));
-    let name = p.front.iter().chain(&p.more).find(|s| s.key == on).map(|s| s.name.as_str()).unwrap_or_default(); let mut open = ui.data(|d| d.get_temp::<bool>(more)).unwrap_or(false);
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover()); ui.painter().text(r.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(12.0), MUTED);
-    if p.more.is_empty() { return; }
+    let top = ui.available_rect_before_wrap(); let end = if p.more.is_empty() { 0.0 } else { 44.0 }; ui.push_id("front", |ui| ui.scope(|ui| { ui.set_max_width(ui.available_width() - end); swatches(ui, |ui| for s in first.into_iter().chain(&p.front) { draw(ui, s); }) }));
+    let mut open = ui.data(|d| d.get_temp::<bool>(more)).unwrap_or(false); if p.more.is_empty() { return; } let r = Rect::from_min_size(top.min, vec2(top.width(), 18.0));
     let g = ui.painter().layout_no_wrap(if open { "Less" } else { "More" }.into(), FontId::proportional(12.0), Color32::PLACEHOLDER); let b = Rect::from_min_max(pos2(r.right() - g.size().x - 6.0, r.top() - 2.0), r.max + vec2(0.0, 2.0)); let q = ui.interact(b, ui.scope_id().with("more colors"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     ui.painter().galley(pos2(r.right() - g.size().x, r.center().y - g.size().y / 2.0), g, if q.hovered() { Color32::WHITE } else { ICE }); if q.clicked() { open = !open; ui.data_mut(|d| d.insert_temp(more, open)); }
     if open { ui.push_id("others", |ui| swatches(ui, |ui| for s in &p.more { draw(ui, s); })); }

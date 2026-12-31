@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.1
+- Fixed eyes and eyelashes sticking out of the head after picking new eyes on faces from mods like Bijin.
+- Added the mod name to hair, beards, brows, eyes, scars, war paint and dirt (thanks to Ding).
+- Added support for SkyPatcher files that use editor IDs in the "In game, looks like" notice (thanks to Ding).
+- Cleaned up the right panel.
+
+## 1.2.0
+- Added copying one person's look onto another.
+- Added high poly heads for one person or up to 300 at once. Needs High Poly Head, otherwise the option is hidden.
+- Fixed RaceMenu presets leaving a different skin color on the body of people with a body from a mod.
+- Fixed missing eyebrows and mouths when a preset was made for another race.
+
 ## 1.1.2
 - Added support for faces in the old Skyrim mesh format, such as Bijin NPCs. They now show up under Choose and can be edited.
 - Fixed faces missing from Choose without a message when another mod won.

@@ -1,6 +1,6 @@
 //! All faces a person can have, side by side.
 use super::*;
-use npcstudio::{chosen::{News, Pick}, faces, preset, save::tidy};
+use npcstudio::{chosen::{News, Pick}, copy, faces, high, preset, save::tidy};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 const LABEL: f32 = 44.0;
@@ -17,23 +17,26 @@ impl Choose { pub fn busy(&self) -> bool { self.key.is_none() || self.reading.is
 /// One person's choice before and after a step, for undoing.
 pub(super) struct Step { pub key: Key, pub pick: Option<Pick>, pub look: Option<Npc>, pub after: Option<Npc>,
     /// What was edited on the face before, so that Undo can go on from there.
-    pub past: Vec<Npc>, /// part of a reset of many people
-    pub all: bool }
+    pub past: Vec<Npc>, /// part of a change of many people at once
+    pub all: Option<Crowd> }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Crowd { Reset, High }
 /// What is remembered about choices for as long as the program runs.
 #[derive(Default)]
 pub struct Faced { /// "Choose" was pressed
     pub open: bool, /// "Choose" was pressed for the presets
-    pub shelf: bool, pub(super) undo: Vec<Vec<Step>>, pub(super) past: Option<(Key, Vec<Npc>)>, /// changes stay with the face they were made on
+    pub shelf: bool, /// and for copying someone
+    pub copy: bool, pub(super) undo: Vec<Vec<Step>>, pub(super) past: Option<(Key, Vec<Npc>)>, /// changes stay with the face they were made on
     pub(super) looks: HashMap<(Key, String), Npc>, /// every mod turned out to have the same face for them
     single: HashSet<Key>, /// read while a save was running
     late: Option<(String, Vec<(Key, Pick, Npc)>)> }
 pub(super) fn place_of(p: &Option<Pick>, older: bool) -> String { match p { Some(p) if p.is_face() => p.from.clone(), Some(_) => String::new(), None => if older { "\u{1}older".into() } else { String::new() } } }
 pub(super) fn older(c: &Core, k: Key) -> bool { c.store.outdated(k).is_some_and(|s| !s.on_new) }
-fn in_words(g: &Game, from: &str, official: bool) -> String { if let Some(n) = preset::name_of(from) { n.into() } else if official && from != SKYRIM { origin(g, &format!("{from}.esl")) } else { from.into() } }
+fn in_words(g: &Game, from: &str, official: bool) -> String { if let Some(n) = copy::made(from) { n.into() } else if official && from != SKYRIM { origin(g, &format!("{from}.esl")) } else { from.into() } }
 
 /// Other records of the open person that look the same without our edits, but not with them.
 pub(super) fn twins(c: &Core, o: &Open) -> Vec<Key> {
-    let pick = c.store.pick(o.key).filter(|p| p.is_face()); if same_look(&o.now, &o.orig.npc) && pick.is_none() || pick.as_ref().is_some_and(|p| npcstudio::preset::name_of(&p.from).is_some()) { return vec![]; } let base = |k: Key| scene::base_loc_plain(&c.game.db, &c.store, k).map(|l| npcstudio::face::npc_from(&c.game.db, k, l)).map(|mut n| { tidy(&mut n); n }); let mut mine = None;
+    let pick = c.store.pick(o.key).filter(|p| p.is_face()); if same_look(&o.now, &o.orig.npc) && pick.is_none() || pick.as_ref().is_some_and(|p| npcstudio::copy::made(&p.from).is_some()) { return vec![]; } let base = |k: Key| scene::base_loc_plain(&c.game.db, &c.store, k).map(|l| npcstudio::face::npc_from(&c.game.db, k, l)).map(|mut n| { tidy(&mut n); n }); let mut mine = None;
     c.people.iter().filter(|p| p.key != o.key && p.unique && p.name == o.person.name).filter(|p| { if mine.is_none() { mine = base(o.key); } let (Some(a), Some(b)) = (&mine, base(p.key)) else { return false }; npcstudio::suggest::same_person(a, &b) && !same_look(&c.look(p.key).unwrap_or(b), &o.now) }).map(|p| p.key).collect()
 }
 /// Which face they have to start from now.
@@ -42,8 +45,8 @@ pub(super) fn face_in_use(c: &Core, k: Key) -> String { place_of(&c.store.pick(k
 fn read(c: &Core, k: Key) -> Loaded {
     use rayon::prelude::*; let (g, st) = (&c.game, &c.store); let had = st.pick_saved(k).filter(|p| p.is_face()); let mut v: Vec<(String, Vec<String>, Option<Pick>, bool, Option<&'static str>)> = vec![];
     for x in faces::versions(g, st, k) { let n = in_words(g, &x.from, x.official); let from: Vec<String> = std::iter::once(x.from.clone()).chain(x.also.clone()).collect(); let new = had.as_ref().is_some_and(|h| h.news == Some(News::Changed) && from.contains(&h.from)); let top = x.top; v.push((n, from, Some(if top { Pick::order() } else { Pick::new(&g.db, x) }), top, new.then_some("The mod's new version"))); }
-    for p in st.pick(k).into_iter().chain(had.clone()).filter(|p| preset::name_of(&p.from).is_some()) { if !v.iter().any(|x| x.1.contains(&p.from)) { v.push((in_words(g, &p.from, false), vec![p.from.clone()], Some(p), false, Some("RaceMenu preset"))); } }
-    if let Some(h) = had.filter(|h| preset::name_of(&h.from).is_none()) { if h.news.is_some() || !v.iter().any(|x| x.1.contains(&h.from)) { let t = if h.news == Some(News::Changed) { "As you saved it, before the mod changed" } else { "Saved here, the mod is switched off" }; v.push((h.from.clone(), vec![], Some(h), false, Some(t))); } }
+    for p in st.pick(k).into_iter().chain(had.clone()).filter(|p| copy::made(&p.from).is_some()) { if !v.iter().any(|x| x.1.contains(&p.from)) { v.push((in_words(g, &p.from, false), vec![p.from.clone()], Some(p.clone()), false, Some(if high::name_of(&p.from).is_some() { "With the high poly head" } else if copy::name_of(&p.from).is_some() { "Copied from this person" } else { "RaceMenu preset" }))); } }
+    if let Some(h) = had.filter(|h| copy::made(&h.from).is_none()) { if h.news.is_some() || !v.iter().any(|x| x.1.contains(&h.from)) { let t = if h.news == Some(News::Changed) { "As you saved it, before the mod changed" } else { "Saved here, the mod is switched off" }; v.push((h.from.clone(), vec![], Some(h), false, Some(t))); } }
     if older(c, k) { v.push(("Your earlier face".into(), vec![], None, false, Some("The one you made your changes on"))); }
     let faces: Vec<Read> = v.into_par_iter().filter_map(|(name, from, set, top, note)| { let mut head = scene::load_as(g, &c.cache, st, k, set.as_ref(), false)?; if !head.exported { return None; } if let Some((w, px)) = &head.skin { if *w > 2048 && w % 2 == 0 { head.skin = Some(half(*w, px)); } }
         let race = set.as_ref().and_then(|p| p.look()).is_some_and(|l| l.race != head.npc.race); let hidden = top && head.fix.is_some(); let hover = if from.len() > 1 { format!("{name}\nThe same face is in {}", from[1..].join(", ")) } else { name.clone() };
@@ -63,9 +66,9 @@ impl App {
     /// The mod their face is from now, and whether they can have another one.
     pub(super) fn face_from(&self, p: &Person) -> (Option<String>, bool) {
         let c = self.core.as_ref().unwrap(); let can = self.has_choice(p.key); let g = &c.game;
-        let n = match c.store.pick(p.key).filter(|p| p.is_face()) { Some(p) if preset::name_of(&p.from).is_some() => Some("A RaceMenu preset".into()), Some(p) => Some(in_words(g, &p.from, g.official(&p.plugin) && g.official(&format!("{}.esl", p.from)))), None if can => c.faces.get(&p.key).and_then(|v| v.first()).cloned(), None => p.face.as_deref().map(plain) }; (n, can)
+        let n = match c.store.pick(p.key).filter(|p| p.is_face()) { Some(p) if preset::name_of(high::plain(&p.from)).is_some() => Some("A RaceMenu preset".into()), Some(p) if copy::name_of(high::plain(&p.from)).is_some() => Some("Another person".into()), Some(p) => Some(in_words(g, &p.from, g.official(&p.plugin) && g.official(&format!("{}.esl", p.from)))), None if can => c.faces.get(&p.key).and_then(|v| v.first()).cloned(), None => p.face.as_deref().map(plain) }; (n, can)
     }
-    pub(super) fn open_choose(&mut self, gl: &glow::Context) { if self.saving.is_some() { return; } self.close_picker(gl); self.close_shelf(gl); self.palette = None; self.choose = Some(Choose::default()); }
+    pub(super) fn open_choose(&mut self, gl: &glow::Context) { if self.saving.is_some() { return; } self.close_picker(gl); self.close_shelf(gl); self.close_copying(); self.palette = None; self.choose = Some(Choose::default()); }
     fn close_choose(&mut self, gl: &glow::Context) { self.ctx.request_repaint(); if let Some(c) = self.choose.take() { for f in c.faces { self.drop_face(gl, f); } } self.whole_stale(gl); self.drawn_state = None; }
     fn drop_face(&self, gl: &glow::Context, f: Face) { self.r.free(gl, f.drawn); if let Some((t, _)) = f.target { self.r.free_target(gl, &t, true); } }
     /// Read a person's faces in the background; for `ahead` they wait until it is that person's turn.
@@ -95,14 +98,14 @@ impl App {
         let old = match set { Some(p) => st.choose(k, p), None => st.put_pick(k, None) }; let to = (k, place_of(&st.pick(k), older(&c, k))); if clean { self.faced.looks.remove(&to); }
         let kept = self.faced.looks.get(&to).cloned(); let moved = st.pick_moved(k); let base = || scene::load(&c.game, &c.cache, st, k, false).map(|o| { let mut n = o.npc; tidy(&mut n); n });
         let next = if moved || (clean && had.is_some()) { kept.or_else(base) } else { kept }.filter(|n| moved || had.as_ref().is_none_or(|h| !same_look(h, n)));
-        let after = next.clone().or(had); self.wait_for(k, next); self.faced.past = None; let past = self.open.as_mut().filter(|o| o.key == k).map(|o| std::mem::take(&mut o.undo)).unwrap_or_default(); self.faced.undo.push(vec![Step { key: k, pick: old, look: was, after, past, all: false }]); self.misfits.retain(|x| *x != k || !st.is_chosen(k)); self.reopened(k); self.push(Job::Thumb(k));
+        let after = next.clone().or(had); self.wait_for(k, next); self.faced.past = None; let past = self.open.as_mut().filter(|o| o.key == k).map(|o| std::mem::take(&mut o.undo)).unwrap_or_default(); self.faced.undo.push(vec![Step { key: k, pick: old, look: was, after, past, all: None }]); self.misfits.retain(|x| *x != k || !st.is_chosen(k)); self.reopened(k); self.push(Job::Thumb(k));
     }
     /// The open person has another face to start from now.
     pub(super) fn reopened(&mut self, k: Key) { self.dirty = true; let (w, f) = (self.walk, self.follow); self.choose(k); self.walk = w; self.follow = f; }
     /// The face they have anyway, but parts of it are hidden by another plugin: choosing it puts it into our mod, as "Fix" does.
     fn unhide(&mut self, k: Key, i: usize) {
         let c = self.core.clone().unwrap(); let f = &self.choose.as_ref().unwrap().faces[i].r; if !f.top || f.head.fix.is_none() || c.look(k).is_some() || self.saving.is_some() { return; } let mut n = f.head.npc.clone(); tidy(&mut n);
-        self.wait_for(k, Some(n.clone())); self.misfits.retain(|x| *x != k); self.dirty = true; self.faced.undo.push(vec![Step { key: k, pick: c.store.pick(k), look: None, after: Some(n), past: vec![], all: false }]);
+        self.wait_for(k, Some(n.clone())); self.misfits.retain(|x| *x != k); self.dirty = true; self.faced.undo.push(vec![Step { key: k, pick: c.store.pick(k), look: None, after: Some(n), past: vec![], all: None }]);
     }
     /// Back to the face the load order gives, without any changes.
     pub(super) fn to_order(&mut self, k: Key) { self.use_face(k, Some(Pick::order()), true); }
@@ -137,8 +140,8 @@ impl App {
     }
     /// The answer of `use_for_all`; it waits while a save is running.
     pub(super) fn late_faces(&mut self, gl: &glow::Context) {
-        if self.saving.is_some() { return; } if std::mem::take(&mut self.faced.open) { self.open_choose(gl); } if std::mem::take(&mut self.faced.shelf) { self.open_shelf(gl); } let Some((from, v)) = self.faced.late.take() else { return }; let c = self.core.clone().unwrap(); let mut steps = vec![];
-        for (k, p, look) in v { if c.pending.lock().unwrap().contains_key(&k) || c.saved.lock().unwrap().contains_key(&k) { continue; } let pick = c.store.choose(k, p); self.wait_for(k, Some(look.clone())); self.forget(gl, k); self.misfits.retain(|x| *x != k); steps.push(Step { key: k, pick, look: None, after: Some(look), past: vec![], all: false }); }
+        if self.saving.is_some() { return; } if std::mem::take(&mut self.faced.open) { self.open_choose(gl); } if std::mem::take(&mut self.faced.shelf) { self.open_shelf(gl); } if std::mem::take(&mut self.faced.copy) { self.open_copying(gl); } let Some((from, v)) = self.faced.late.take() else { return }; let c = self.core.clone().unwrap(); let mut steps = vec![];
+        for (k, p, look) in v { if c.pending.lock().unwrap().contains_key(&k) || c.saved.lock().unwrap().contains_key(&k) { continue; } let pick = c.store.choose(k, p); self.wait_for(k, Some(look.clone())); self.forget(gl, k); self.misfits.retain(|x| *x != k); steps.push(Step { key: k, pick, look: None, after: Some(look), past: vec![], all: None }); }
         let n = steps.len(); let open = self.target().filter(|k| steps.iter().any(|s| s.key == *k)); if n > 0 { self.faced.undo.push(steps); } self.dirty = true; if let Some(k) = open { self.reopened(k); }
         if let Some(c) = &mut self.choose { c.many = None; c.said = Some(match n { 0 => format!("{from} has no other face for anyone in this list."), 1 => format!("1 person has the face from {from} now."), n => format!("{n} people have their face from {from} now.") }); }
     }
@@ -152,7 +155,7 @@ impl App {
         self.follow_faces(gl); if self.choose.is_none() { return; } let c = self.core.clone().unwrap(); let idle = self.saving.is_none() && self.choose.as_ref().unwrap().many.is_none(); let (mut done, mut undo) = (false, false); let mut all = None;
         Panel::right("details").resizable(true).default_size(330.0).size_range(290.0..=460.0).frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(16, 6))).show(ui, |ui| {
             self.header(ui); let say = |ui: &mut Ui, t: &str| { ui.add(Label::new(RichText::new(t).size(13.0).color(MUTED)).wrap()); }; ui.add_space(6.0);
-            ui.horizontal(|ui| { let last = self.faced.undo.last().map(|v| if v[0].all { format!("Take back the reset of {}", finish::people(v.len())) } else if v.len() > 1 { format!("Take back the last choice, for {} people", v.len()) } else { format!("Take back the last choice, for {}", c.people.iter().find(|p| p.key == v[0].key).map(|p| p.name.as_str()).unwrap_or("one person")) });
+            ui.horizontal(|ui| { let last = self.faced.undo.last().map(|v| if v[0].all == Some(Crowd::Reset) { format!("Take back the reset of {}", finish::people(v.len())) } else if v[0].all.is_some() { format!("Take back the high poly heads of {}", finish::people(v.len())) } else if v.len() > 1 { format!("Take back the last choice, for {} people", v.len()) } else { format!("Take back the last choice, for {}", c.people.iter().find(|p| p.key == v[0].key).map(|p| p.name.as_str()).unwrap_or("one person")) });
                 let b = ui.add_enabled(last.is_some() && idle, Button::new("Undo")); undo = match last { Some(t) => b.on_hover_text(t), None => b }.clicked(); ui.with_layout(Layout::right_to_left(Align::Center), |ui| { done = ui.add(Button::new(RichText::new("Done").color(BG).strong()).fill(ICE)).on_hover_text("Back to editing (Esc)").clicked(); }); });
             ui.add_space(2.0); ui.label(RichText::new("Choose a face").font(bold(15.0))); say(ui, "Click the face you want. It is used whatever your load order says, and saved with the rest of your changes."); say(ui, "Your own changes stay with the face you made them on.");
             ui.add_space(6.0); let mods = self.mods_here(); let ch = self.choose.as_ref().unwrap();

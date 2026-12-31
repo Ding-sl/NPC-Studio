@@ -102,7 +102,18 @@ impl Sliders {
 /// A face made from a preset, in the form in which mods ship faces.
 #[derive(Debug, PartialEq)]
 pub struct Made { /// the name of the face file
-    pub file: String, pub mesh: Vec<u8>, pub skin: Vec<u8> }
+    pub file: String, pub mesh: Blob, pub skin: Blob }
+/// A finished file that waits for Save: in memory, or in the temporary folder when many people were changed at once. That one goes away with it.
+#[derive(Debug, PartialEq)]
+pub enum Blob { Here(Vec<u8>), Aside(PathBuf, usize) }
+impl Blob {
+    pub fn read(&self) -> Option<Vec<u8>> { match self { Blob::Here(b) => Some(b.clone()), Blob::Aside(p, n) => std::fs::read(p).ok().filter(|b| b.len() == *n) } }
+    /// Out of memory, when there is a place for it.
+    pub fn put_aside(&mut self) {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0); let Blob::Here(b) = self else { return }; let d = std::env::temp_dir().join(format!("NPC Studio {} faces", std::process::id())); let p = d.join(N.fetch_add(1, std::sync::atomic::Ordering::Relaxed).to_string());
+        let fine = std::fs::create_dir_all(&d).and_then(|_| std::fs::write(&p, &*b)).is_ok() && std::fs::metadata(&p).is_ok_and(|m| m.len() == b.len() as u64); if fine { let n = b.len(); *self = Blob::Aside(p, n); } else { let _ = std::fs::remove_file(&p); } }
+}
+impl Drop for Blob { fn drop(&mut self) { if let Blob::Aside(p, _) = self { let _ = std::fs::remove_file(&*p); if let Some(d) = p.parent() { let _ = std::fs::remove_dir(d); } } } }
 /// One preset on someone: the look, the finished files, and what could not be used, in words.
 pub struct Worn { pub look: Npc, /// the record the look was laid over
     pub loc: Loc, pub made: Made, pub left: Vec<String> }
@@ -196,12 +207,12 @@ pub fn wear(g: &Game, c: &Cache, st: &Store, s: &Sliders, k: Key, f: &Found) -> 
         if y && x.shapes.iter().any(ears) { let own: Vec<_> = p.custom.iter().filter(|c| c.0.contains("Ear")).cloned().collect(); let (e, _) = s.morphs(&[&r.edid, &base], female, &own); if let Some(p) = h.pieces.iter_mut().find(|p| kind_of(p) == 1) { let q = p.part.clone().unwrap(); for t in std::iter::once(&q.tris[2]).chain(s.more.get(&q.tris[2]).into_iter().flatten()).filter_map(|t| c.tri(&g.vfs, t)) { for (m, w) in &e { apply(&mut p.shape.pos, &t, m, -w); } } } }
         y }) { left.push(if unknown == 0 { "The shape can differ a little: part of its sculpting was made for another head mesh.".into() } else if s.races.is_empty() { "The shape can differ: RaceMenu is not switched on, so its extra sliders were left out.".into() } else { format!("The shape can differ: {unknown} of its {} extra sliders {} from a mod you don't have.", p.custom.len(), if unknown == 1 { "is" } else { "are" }) }); }
     // ---- the files ----
-    let (mp, tp) = facegen_paths(db, k); h.npc.key = k; let mesh = crate::save::mesh(g, &h, &h, Some(&tp))?;
+    let settled = crate::scene::settle(g, c, &now, &mut h); let (mp, tp) = facegen_paths(db, k); h.npc.key = k; let mesh = crate::save::mesh(g, &h, &h, Some(&tp))?;
     let size = extra.iter().filter_map(|e| c.mask(&g.vfs, &e.0)).map(|m| m.w.max(m.h)).max().unwrap_or(0).max(tint_size(g, c, &n, &r)).next_power_of_two().clamp(512, 2048); let mut px = compose(g, c, &n, &r, size); for (f, t) in &extra { if let Some(m) = c.mask(&g.vfs, f) { blend(&mut px, size, &m, t); } }
     // The skin its author exported shows their makeup and war paint, also from mods that are not here. It has to be the skin of this preset.
     let skin = beside(g, f, "dds").and_then(|d| crate::dds::parse(&d)?.decode()).filter(|i| i.w == i.h && i.w.is_power_of_two() && i.w >= 256 && alike(&px, size, i)); if skin.is_none() && dark > 0 { left.push(format!("{dark} skin {} from mods you don't have {} left out.", if dark == 1 { "layer" } else { "layers" }, if dark == 1 { "was" } else { "were" })); }
     let (size, px) = match skin { Some(i) => { let i = smaller(i, 2048); (i.w, i.px) } None => (size, rgba(&px)) };
-    n.key = k; Ok(Worn { look: n, loc, made: Made { file: mp, mesh, skin: crate::bc7::dds(size, &px) }, left })
+    if settled { n = h.npc.clone(); } n.key = k; if !crate::body::usual(db, n.skin, now.race, female) { /* a body that a mod made for its own face */ n.skin = NONE; } Ok(Worn { look: n, loc, made: Made { file: mp, mesh: Blob::Here(mesh), skin: Blob::Here(crate::bc7::dds(size, &px)) }, left })
 }
 /// Is this the same face paint, give or take what other mods' textures change?
 fn alike(px: &[[f32; 3]], size: usize, i: &crate::dds::Image) -> bool {

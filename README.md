@@ -13,6 +13,8 @@ NPC Studio is a Windows program that works with Mod Organizer 2 and Vortex. Pick
 - **See the full body:** the person with their outfit, also one that SkyPatcher gives them. Take off the headgear or the clothes to look at what is under them, and turn on **Show mods** to see the name of each thing, the mod it comes from and who gives them the outfit. This is only a preview.
 - **Choose between replacers:** see every face your mods have for someone side by side, and use the one you click.
 - **RaceMenu presets:** put a preset on any NPC it fits.
+- **Copy a look:** put the finished face of one person on another.
+- **High poly heads:** give one person or a whole group the smoother head of High Poly Head. This is optional and needs that mod.
 - **Restyle a group:** get suggestions for a whole town, hold or mod, and approve them person by person.
 - **Filter the list:** by the base game, mods, locations or hairstyles.
 - **Fix mismatched faces:** find replacer faces that another plugin partly hides, and repair them.
@@ -81,12 +83,14 @@ gh attestation verify "NPC Studio.exe" -R Flob26/NPC-Studio
 - `src/faces.rs, chosen.rs` - every face the installed mods have for a person, and the one chosen for them (`NPC Studio/chosen faces.txt`)
 - `src/whose.rs` - which mod the skin, hair, brows, eyes, beard and scars of a face come from
 - `src/preset.rs, shelf.rs` - RaceMenu presets (`.jslot`): finding them, making a face from one, and the list in the window (`--presets 1` opens it for a test)
+- `src/copy.rs, copying.rs, body.rs` - one person's look on another, the list for it in the window, and the body that goes with the face
+- `src/high.rs, finer.rs, crowd.rs` - the finer head of High Poly Head under a finished face, for one person and for everyone in the list
 - `src/render.rs` - OpenGL 3.3 renderer
 - `src/main.rs, ui.rs, finish.rs` - the program window; `finish.rs` has saving, the bar on top and the finish screen; `homes.rs` the filter above the people (`hairs.rs`: everyone's hair); `walk.rs` next and previous person; `choose.rs` all faces of a person side by side (`--faces 1` opens it for a test); `group.rs` new looks for a whole group; `notices.rs` warnings (`--warn order,misfits,fix,newer` shows them for a test)
 - `src/reset.rs` - everyone back to how the mods made them
 - `src/suggest.rs` - suggests looks for a whole group: measures every hair, beard and brow, keeps to what suits the person, spreads the styles, lends faces to people nobody worked on
 - `src/shades.rs, likes.rs, picks.rs` - names and order of the hair colors, the favorites file (`NPC Studio favorites.txt` beside the program), and both in the window
-- `src/bin/probe.rs` - test tool: `colors`, `rebuild`, `solve`, `tint`, `audit`, `plain`, `pack`, `nifcopy`, `espcopy`, `savetest`, `swaptest`, `resave`, `misfits`, `repair`, `flagdiff`, `skins`, `versions`, `twins`, `oldtest` and `oldfuzz` (faces in the old mesh format), `choosetest` (needs `OUT` to be a new folder), `breaktest` (random mixed changes over several saves, also needs `OUT`), `cuttest` (`OUT` is a saved mod: a save cut off or refused at every step), `offtest` (`HAIR`, `PROFILE2`: a needed mod switched off for a while), `gaps` (people whose plugin and face file name different pieces), `fuzz` (damaged files through everything that reads them, about a minute; `SEED`, `MUCH`), `digest` (numbers to compare two versions of the readers), `bodies` (what everyone wears, and what could not be shown), `suggest` (before and after sheets), `suggesttest`, `saved`, `folk`, `forms`, `lineup`, `types`
+- `src/bin/probe.rs` - test tool: `colors`, `rebuild`, `solve`, `tint`, `audit`, `plain`, `pack`, `nifcopy`, `espcopy`, `savetest`, `swaptest`, `resave`, `misfits`, `repair`, `flagdiff`, `skins`, `versions`, `twins`, `oldtest` and `oldfuzz` (faces in the old mesh format), `hightest`, `manytest`, `copytest`, `combotest`, `againtest` (high poly heads and copied looks, alone, for many people, mixed and repeated), `choosetest` (all of these need `OUT` to be a new folder), `breaktest` (random mixed changes over several saves, also needs `OUT`), `cuttest` (`OUT` is a saved mod: a save cut off or refused at every step), `offtest` (`HAIR`, `PROFILE2`: a needed mod switched off for a while), `gaps` (people whose plugin and face file name different pieces), `fuzz` (damaged files through everything that reads them, about a minute; `SEED`, `MUCH`), `digest` (numbers to compare two versions of the readers), `outfits` (what everyone wears, and what could not be shown), `suggest` (before and after sheets), `suggesttest`, `saved`, `folk`, `forms`, `lineup`, `types`
 
 Files that a save replaces are kept in `NPC Studio/originals` inside the output mod.
 

@@ -13,6 +13,9 @@ pub struct Whose { list: Option<Arc<Deployed>>, /// MO2's switched-on mods, high
 #[derive(Clone, PartialEq, Debug)]
 pub struct Ask { pub slot: u32, pub part: Key, pub model: String, /// how many points it has on this head
     pub points: usize, pub texture: String }
+/// War paint, tattoos and dirt are asked about by their picture; the slot is this and the kind of the layer.
+pub const PAINT: u32 = 100;
+pub fn paint(kind: u16, file: &str) -> Ask { Ask { slot: PAINT + kind as u32, part: crate::esp::NONE, model: String::new(), points: 0, texture: file.into() } }
 /// The mod something comes from, and the one its textures are from when that is another. Of hair that is only in the exported face, just its textures are known.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Origin { pub slot: u32, pub of: Option<String>, pub textures: Option<String> }
@@ -69,6 +72,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("nps-whose-v-{}", std::process::id())); game(&d); for f in ["skin.dds", "hand.dds", "cool.dds"] { put(d.join("Data/textures").join(f), b"x"); } let g = open(&d, vec![d.join("Data")]);
         let files = [("textures\\skin.dds", "Soft Skin-123-1-0-1700000000"), ("cool.esp", "Cool Hair"), ("cool - textures.bsa", "Cool Hair"), ("textures\\cool.dds", "Recolor")].map(|(f, m)| (f.to_string(), Put { source: m.into(), time: 0 })).into(); let w = Whose { list: Some(Arc::new(Deployed { files, ..Default::default() })), ..Default::default() };
         for (f, m) in [("Textures/Skin.dds", Some("Soft Skin")), ("textures\\cool.dds", Some("Recolor")), ("textures\\game.dds", Some("Skyrim")), ("textures\\loner.dds", Some("Loner")), ("textures\\hand.dds", None), ("textures\\nothing.dds", None), ("", None)] { for _ in 0..2 { assert_eq!(w.file(&g, f).as_deref(), m, "{f}"); } }
+        assert_eq!(w.find(&g, &Cache::default(), &[paint(7, "textures\\skin.dds"), paint(14, "textures\\game.dds"), paint(7, "textures\\nothing.dds")]), [from(PAINT + 7, "Soft Skin", None), from(PAINT + 14, "Skyrim", None)]);
         // an archive counts for the mod that has it, and a loose file wins
         std::fs::remove_file(d.join("Data/textures/cool.dds")).unwrap(); let w = Whose { list: w.list.clone(), ..Default::default() }; assert_eq!(w.file(&open(&d, vec![d.join("Data")]), "textures\\cool.dds").as_deref(), Some("Cool Hair"));
         // things that are worn, and who gives them
@@ -85,7 +89,7 @@ mod tests {
     }
     /// The piece that is asked about is the one the window names.
     #[test] fn pieces() {
-        let k = |id| Key { plugin: 0, id }; let p = |slot: u32, part: Option<(u32, u32, u8, &str)>, points: usize, t: &str| { let mut shape = crate::nif::Shape::bare(); shape.pos = vec![[0.0; 3]; points]; let part = part.map(|(id, kind, flags, e)| crate::face::HeadPart { key: k(id), kind, flags, edid: e.into(), ..Default::default() }); Piece { shape, part, kind: if slot == FACE { Kind::Face } else { Kind::Plain }, tex: [t.into(), String::new(), String::new(), String::new(), String::new()], tint: [1.0; 3], new: false, slot } };
+        let k = |id| Key { plugin: 0, id }; let p = |slot: u32, part: Option<(u32, u32, u8, &str)>, points: usize, t: &str| { let mut shape = crate::nif::Shape::bare(); shape.pos = vec![[0.0; 3]; points]; let part = part.map(|(id, kind, flags, e)| crate::face::HeadPart { key: k(id), kind, flags, edid: e.into(), ..Default::default() }); Piece { shape, part, kind: if slot == FACE { Kind::Face } else { Kind::Plain }, tex: [t.into(), String::new(), String::new(), String::new(), String::new()], tint: [1.0; 3], new: false, slot, over: vec![] } };
         let seen = |parts: &[u32], pieces: Vec<Piece>| { let npc = crate::face::Npc { parts: parts.iter().map(|i| k(*i)).collect(), ..Default::default() }; let h = Head { npc, race: Default::default(), race_morph: String::new(), exported: true, pieces, skin: None, notes: vec![], morphable: false, weighable: false, match_rms: None, mesh: None, paint: None, skin_ok: true, fix: None, slots: vec![], keep: vec![] }; asks(&h).into_iter().map(|a| (a.slot, a.texture)).collect::<Vec<_>>() }; let is = |v: &[(u32, &str)]| v.iter().map(|x| (x.0, x.1.to_string())).collect::<Vec<_>>();
         // the hair itself before its hairline; without one, the extra part that is listed first
         assert_eq!(seen(&[], vec![p(FACE, None, 5, "skin"), p(HAIR, Some((1, 3, 8, "Line")), 9, "line"), p(HAIR, Some((2, 3, 0, "Hair")), 4, "hair"), p(0, None, 9, "lash")]), is(&[(FACE, "skin"), (HAIR, "hair")]));

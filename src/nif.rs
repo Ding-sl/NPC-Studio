@@ -10,6 +10,7 @@ impl Xf {
     pub fn apply(&self, v: Vec3) -> Vec3 { self.r * v * self.s + self.t }
     /// Numbers that a position can have, and a size that can be undone.
     pub fn sound(&self) -> bool { self.r.is_finite() && self.t.is_finite() && self.t.length() < 1e6 && self.s.is_finite() && self.s.abs() > 1e-4 && self.s.abs() < 1e4 }
+    pub fn inverse(&self) -> Xf { let r = self.r.inverse(); let s = 1.0 / self.s; Xf { r, t: r * self.t * -s, s } }
     pub fn mul(&self, o: &Xf) -> Xf { Xf { r: self.r * o.r, t: self.apply(o.t), s: self.s * o.s } }
 }
 #[derive(Clone, Default, Debug)]
