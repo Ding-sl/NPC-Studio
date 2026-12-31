@@ -78,6 +78,7 @@ gh attestation verify "NPC Studio.exe" -R Flob26/NPC-Studio
 - `src/save.rs, safe.rs, espw.rs, nifw.rs, bc7.rs` - saving: plugin, face mesh and skin texture writers, with read-back checks; `safe.rs` keeps the files on disk whole (all or nothing, a good copy, one program at a time)
 - `tools/check.py` - checks a saved mod the way the game reads it; shares no code with the program
 - `src/faces.rs, chosen.rs` - every face the installed mods have for a person, and the one chosen for them (`NPC Studio/chosen faces.txt`)
+- `src/whose.rs` - which mod the skin, hair, brows, eyes, beard and scars of a face come from
 - `src/preset.rs, shelf.rs` - RaceMenu presets (`.jslot`): finding them, making a face from one, and the list in the window (`--presets 1` opens it for a test)
 - `src/copy.rs, copying.rs, body.rs` - one person's look on another, the list for it in the window, and the body that goes with the face
 - `src/high.rs, finer.rs, crowd.rs` - the finer head of High Poly Head under a finished face, for one person and for everyone in the list

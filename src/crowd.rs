@@ -13,13 +13,13 @@ pub struct Many { keys: Vec<Key>, work: Option<Arc<Work>>, /// what came of it, 
 impl App {
     /// Something that changes many people is running: nothing else can be done until it is over.
     pub(super) fn converting(&self) -> bool { self.crowd.as_ref().is_some_and(|m| m.work.is_some()) }
-    /// Under the number of people. Nothing without High Poly Head.
-    pub(super) fn crowd_line(&mut self, ui: &mut Ui) {
-        let c = self.core.clone().unwrap(); if c.game.high.is_empty() || !c.store.own_folder || self.list.len() < 2 || self.saving.is_some() || self.finer.making() || self.group.as_ref().is_some_and(|g| g.editing()) { return; }
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover()); let t = "Make high poly heads"; let many = self.list.len() > MOST * 2;
+    /// At the end of the line with the number of people. Nothing without High Poly Head. How much room it takes there.
+    pub(super) fn crowd_line(&mut self, ui: &mut Ui, rect: Rect) -> f32 {
+        let c = self.core.clone().unwrap(); if c.game.high.is_empty() || !c.store.own_folder || self.list.len() < 2 || self.saving.is_some() || self.finer.making() || self.group.as_ref().is_some_and(|g| g.editing()) { return 0.0; }
+        let t = "Make high poly"; let wide = ui.painter().layout_no_wrap(t.into(), FontId::proportional(12.0), MUTED).size().x + 14.0; let many = self.list.len() > MOST * 2;
         let keys: Vec<Key> = if many { vec![] } else { self.list.iter().map(|i| c.people[*i].key).filter(|k| !self.faceless.contains(k) && !c.store.pick(*k).filter(|p| p.is_face()).is_some_and(|p| high::name_of(&p.from).is_some())).collect() };
-        if many || keys.len() > MOST { let r = ui.interact(Rect::from_min_max(pos2(rect.right() - 130.0, rect.top()), rect.max), Id::unique("many heads off"), Sense::hover()); ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, t, FontId::proportional(12.0), Color32::from_rgb(96, 104, 110)); r.on_hover_text(format!("Pick a mod, a location or a hairstyle above first. This works for up to {MOST} people at once.")); return; }
-        if keys.is_empty() { return; } if grouping::word(ui, Id::unique("many heads"), rect.right_center(), t, 12.0, "Put everyone in this list on the smoother head of High Poly Head. You are asked first.").1 { self.crowd = Some(Many { keys, work: None, said: None }); }
+        if many || keys.len() > MOST { let r = ui.interact(Rect::from_min_max(pos2(rect.right() - wide + 14.0, rect.top()), rect.max), Id::unique("many heads off"), Sense::hover()); ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, t, FontId::proportional(12.0), Color32::from_rgb(96, 104, 110)); r.on_hover_text(format!("Pick a mod, a location or a hairstyle above first. This works for up to {MOST} people at once.")); return wide; }
+        if keys.is_empty() { return 0.0; } if grouping::word(ui, Id::unique("many heads"), rect.right_center(), t, 12.0, "Put everyone in this list on the smoother head of High Poly Head. You are asked first.").1 { self.crowd = Some(Many { keys, work: None, said: None }); } wide
     }
     /// The question, and how far it is.
     pub(super) fn crowd_asks(&mut self, ctx: &Context) {

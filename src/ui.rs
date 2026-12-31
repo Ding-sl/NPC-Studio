@@ -1,7 +1,7 @@
 use crate::*;
 use eframe::{egui::{self, *}, glow};
 use npcstudio::esp::Key;
-use npcstudio::{render::*, save::same_look, scene::own};
+use npcstudio::{render::*, save::same_look, scene::own, whose};
 use std::collections::HashMap;
 #[path = "finish.rs"] mod finish;
 #[path = "walk.rs"] mod walk;
@@ -75,6 +75,16 @@ struct Open { key: Key, person: Person, orig: Arc<Head>, orig_drawn: Drawn, head
     Hair(Option<Key>), /// people who have a face from more than one mod
     Choice }
 #[derive(PartialEq, Clone, Copy)] enum Who { People, Everyone, Edited, Fixed }
+/// What is on the head on screen, the mods it comes from once they are known, and what was known before: a part that stays keeps its line meanwhile.
+#[derive(Default)] struct Behind { asked: Vec<whose::Ask>, known: Option<Vec<whose::Origin>>, before: (Vec<whose::Ask>, Vec<whose::Origin>) }
+impl Behind {
+    fn ask(&mut self, v: Vec<whose::Ask>) { if let Some(k) = self.known.take() { self.before = (std::mem::take(&mut self.asked), k); } self.asked = v; }
+    /// The line for one thing: None when there is nothing to say, empty while it is being looked for.
+    fn line(&self, slot: u32) -> Option<String> {
+        let a = self.asked.iter().find(|a| a.slot == slot)?; let v = match &self.known { Some(v) => v, None if self.before.0.contains(a) => &self.before.1, None => return Some(String::new()) };
+        let f = v.iter().find(|f| f.slot == slot)?; match (&f.of, &f.textures) { (Some(m), Some(t)) => Some(format!("{m}, textures from {t}")), (Some(m), None) => Some(m.clone()), (None, Some(t)) => Some(format!("textures from {t}")), _ => None }
+    }
+}
 #[derive(PartialEq, Clone, Copy)] enum Tab { Look, Shape }
 pub struct App {
     fav: picks::Favorites, /// in our mod or on the way there without having been edited: a plugin was hiding their face
@@ -84,7 +94,8 @@ pub struct App {
     shelf: Option<shelf::Shelf>, copying: Option<copying::Copying>, finer: finer::Finer, sliders: Option<Arc<npcstudio::preset::Sliders>>,
     rx: mpsc::Receiver<Done>, tx: mpsc::Sender<Done>, queue: Arc<Queue>, core: Option<Arc<Core>>, error: Option<String>, r: Renderer, target: Option<(Target, TextureId)>,
     thumbs: HashMap<Key, Thumb>, ready: Vec<(Key, Box<Head>, Files)>, choices: Vec<(u32, usize, Box<Head>, Files, bool)>, open: Option<Open>, picker: Option<Picker>, gen: u32, palette: Option<u16>, tab: Tab, /// only show parts from this mod in the pickers
-    part_mod: Option<String>, /// people whose face a later plugin hides
+    part_mod: Option<String>, /// what is on the head on screen, and the mods it comes from once they are known
+    behind: Behind, /// people whose face a later plugin hides
     misfits: Vec<Key>,
     loading: Option<Key>, cam: Camera, cam_to: Camera, light: Light, search: String, who: Who, /// show only some of the people
     home: Option<Home>, list: Vec<usize>, dirty: bool, homes: Vec<(Home, usize)>, menu: homes::Menu,
@@ -152,7 +163,7 @@ fn pretty(edid: &str) -> String {
     for c in t.replace('_', " ").chars() { if (c.is_uppercase() && last.is_lowercase()) || (c.is_ascii_digit() && last.is_alphabetic()) || (c.is_alphabetic() && last.is_ascii_digit()) { s.push(' '); } s.push(c); last = c; }
     let mut p: Vec<&str> = s.split_whitespace().collect(); if p.len() > 1 && p[0].chars().all(|c| c.is_ascii_digit()) { let n = p.remove(0); p.push(n); } let s = p.join(" "); if s.is_empty() { return edid.into(); } if s.chars().all(|c| c.is_ascii_digit() || c == ' ') { return format!("Style {s}"); } let mut c = s.chars(); c.next().unwrap().to_uppercase().collect::<String>() + c.as_str()
 }
-fn part_name(h: &HeadPart) -> String { let e = h.edid.to_lowercase(); if h.kind == 5 && (e.contains("noscar") || e.contains("nogash")) { return "None".into(); } if h.kind == 5 { return pretty(&h.edid); } pretty(if h.name.len() < 3 { &h.edid } else { &h.name }) }
+fn part_name(h: &HeadPart) -> String { if h.no_scar() { return "None".into(); } if h.kind == 5 { return pretty(&h.edid); } pretty(if h.name.len() < 3 { &h.edid } else { &h.name }) }
 /// The part on their head: their own, or the one their race gives everyone.
 fn worn(db: &npcstudio::esp::Db, o: &Open, n: &Npc, kind: u32) -> Option<Key> { own(db, &o.orig, n, kind).or_else(|| o.orig.race.sex[n.female as usize].parts.iter().map(|p| p.1).find(|k| head_part(db, *k).is_some_and(|h| h.kind == kind))) }
 /// An untouched face can wear something else than its record says: name what is seen.
@@ -166,21 +177,24 @@ fn section(ui: &mut Ui, name: &str, changed: bool, open: bool, add: impl FnOnce(
     let t = st.openness(ui.ctx()); let c = pos2(rect.left() + 6.0, rect.center().y); let rot = emath::Rot2::from_angle(t * std::f32::consts::FRAC_PI_2); let col = if r.hovered() { Color32::WHITE } else { TEXT };
     ui.painter().add(epaint::PathShape::line([vec2(-2.5, -4.5), vec2(2.5, 0.0), vec2(-2.5, 4.5)].iter().map(|v| c + rot * *v).collect(), Stroke::new(1.8, col))); ui.painter().text(pos2(rect.left() + 18.0, rect.center().y), Align2::LEFT_CENTER, name, bold(15.0), col);
     if changed { let b = Rect::from_min_max(pos2(rect.right() - 52.0, rect.top() + 3.0), pos2(rect.right(), rect.bottom() - 3.0)); let q = ui.interact(b, id.with("reset"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand); ui.painter().text(b.right_center(), Align2::RIGHT_CENTER, "Reset", FontId::proportional(13.0), if q.hovered() { Color32::WHITE } else { ICE }); reset = q.clicked(); }
-    st.show_body_unindented(ui, |ui| { add(ui); ui.add_space(8.0); }); reset
+    ui.add_space(-6.0); st.show_body_unindented(ui, |ui| { add(ui); }); ui.add_space(4.0); reset
 }
-/// "Style  Nord 02 >" row that opens a picker.
-fn chooser(ui: &mut Ui, value: &str, active: bool) -> bool {
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click()); let v = ui.style().interact(&r); ui.painter().rect(rect, 6.0, if active { Color32::from_rgb(52, 84, 102) } else { v.bg_fill }, Stroke::NONE, StrokeKind::Inside);
-    let mut j = text::LayoutJob::simple_singleline(value.into(), FontId::proportional(14.0), Color32::WHITE); j.wrap = text::TextWrapping::truncate_at_width(rect.width() - 96.0); let g = ui.painter().layout_job(j); ui.painter().galley(pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0), g, TEXT);
+/// "Style  Nord 02 >" row that opens a picker. `from`: the mod it comes from, as a second line; empty while it is being looked for.
+fn chooser(ui: &mut Ui, value: &str, from: Option<&str>, active: bool) -> bool {
+    let (rect, mut r) = ui.allocate_exact_size(vec2(ui.available_width(), if from.is_some() { 48.0 } else { 36.0 }), Sense::click()); let v = ui.style().interact(&r); ui.painter().rect(rect, 6.0, if active { Color32::from_rgb(52, 84, 102) } else { v.bg_fill }, Stroke::NONE, StrokeKind::Inside);
+    let mut j = text::LayoutJob::simple_singleline(value.into(), FontId::proportional(14.0), Color32::WHITE); j.wrap = text::TextWrapping::truncate_at_width(rect.width() - 96.0); let g = ui.painter().layout_job(j); let y = rect.center().y - if from.is_some() { 9.0 } else { 0.0 }; ui.painter().galley(pos2(rect.left() + 12.0, y - g.size().y / 2.0), g, TEXT);
+    if let Some(f) = from.filter(|f| !f.is_empty()) { let mut j = text::LayoutJob::simple_singleline(f.into(), FontId::proportional(12.5), if active { TEXT } else { MUTED }); j.wrap = text::TextWrapping::truncate_at_width(rect.width() - 96.0); let g = ui.painter().layout_job(j); let cut = g.elided; ui.painter().galley(pos2(rect.left() + 12.0, rect.center().y + 9.0 - g.size().y / 2.0), g, MUTED); if cut { r = r.on_hover_text(f); } }
     ui.painter().text(pos2(rect.right() - 12.0, rect.center().y), Align2::RIGHT_CENTER, if active { "Choosing" } else { "Choose" }, FontId::proportional(13.0), if active { TEXT } else { ICE }); r.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 fn commit(o: &mut Open, before: Npc) { if !same_look(&before, &o.now) { o.undo.push(before); o.redo.clear(); if o.undo.len() > 200 { o.undo.remove(0); } } }
+/// The paint of one kind that they wear and that the window names.
+fn on_top<'a>(l: &'a [TintMask], n: &Npc) -> Option<&'a TintMask> { l.iter().find(|m| n.tints.iter().any(|t| t.index == m.index && t.value > 0.0)) }
 fn layers(o: &Open, kind: u16) -> Vec<TintMask> { o.orig.race.sex[o.now.female as usize].tints.iter().filter(|m| m.kind == kind && !m.file.is_empty()).cloned().collect() }
 fn tint(n: &mut Npc, m: &TintMask, db: &npcstudio::esp::Db) -> usize { if let Some(i) = n.tints.iter().position(|t| t.index == m.index) { return i; } let c = color(db, m.default).or_else(|| m.presets.first().and_then(|p| color(db, p.0))).unwrap_or([0.3, 0.05, 0.05]); let c = c.map(|v| (v * 255.0) as u8); n.tints.push(Tint { index: m.index, color: [c[0], c[1], c[2], 0], value: 0.0, preset: -1 }); n.tints.len() - 1 }
 impl App {
     pub fn new(cc: &eframe::CreationContext, rx: mpsc::Receiver<Done>, tx: mpsc::Sender<Done>, queue: Arc<Queue>) -> Result<App, String> {
         style(&cc.egui_ctx); let gl = cc.gl.as_ref().ok_or("There is no OpenGL.")?; let r = Renderer::new(gl).inspect_err(|e| log(e))?; log(&format!("graphics: {}", r.about));
-        Ok(App { crowd: None, fav: Default::default(), copying: None, finer: Default::default(), r, rx, tx, queue, core: None, error: None, target: None, thumbs: HashMap::new(), ready: vec![], choices: vec![], open: None, picker: None, gen: 0, palette: None, tab: Tab::Look, part_mod: arg("--mod"), misfits: vec![], loading: None, cam: Camera::default(), cam_to: Camera::default(), light: Light::Studio, search: arg("--search").unwrap_or_default(), who: Who::People, home: None, list: vec![], dirty: true, homes: vec![], menu: Default::default(), drawn_state: None, compare: false, saving: None, message: None, closing: false, close_after: false, ctx: cc.egui_ctx.clone(), finish: None, sent: HashMap::new(), session: HashSet::new(), shot: arg("--shot").map(|s| (s, 0)), start: std::time::Instant::now(), letters: Default::default(), zoom: 1.0, stumbles: 0, placed: false, front: if greets() { welcome::Front::Looking } else { welcome::Front::Gone }, welcome: None, outside: None, looking: false, looked: None, needs: None, walk: 0, follow: false, scrolled: 0.0, faceless: HashSet::new(), held_mod: None, notices: vec![], hushed: vec![], fixed: HashSet::new(), edited: HashSet::new(), reset: None, choose: None, faced: Default::default(), group: None, shelf: None, sliders: None })
+        Ok(App { crowd: None, fav: Default::default(), copying: None, finer: Default::default(), r, rx, tx, queue, core: None, error: None, target: None, thumbs: HashMap::new(), ready: vec![], choices: vec![], open: None, picker: None, gen: 0, palette: None, tab: Tab::Look, part_mod: arg("--mod"), behind: Default::default(), misfits: vec![], loading: None, cam: Camera::default(), cam_to: Camera::default(), light: Light::Studio, search: arg("--search").unwrap_or_default(), who: Who::People, home: None, list: vec![], dirty: true, homes: vec![], menu: Default::default(), drawn_state: None, compare: false, saving: None, message: None, closing: false, close_after: false, ctx: cc.egui_ctx.clone(), finish: None, sent: HashMap::new(), session: HashSet::new(), shot: arg("--shot").map(|s| (s, 0)), start: std::time::Instant::now(), letters: Default::default(), zoom: 1.0, stumbles: 0, placed: false, front: if greets() { welcome::Front::Looking } else { welcome::Front::Gone }, welcome: None, outside: None, looking: false, looked: None, needs: None, walk: 0, follow: false, scrolled: 0.0, faceless: HashSet::new(), held_mod: None, notices: vec![], hushed: vec![], fixed: HashSet::new(), edited: HashSet::new(), reset: None, choose: None, faced: Default::default(), group: None, shelf: None, sliders: None })
     }
     /// The window is made for at least ROOM. On a smaller or strongly magnified screen everything gets a little smaller instead of being cut off.
     fn fit(&mut self, ctx: &Context) {
@@ -263,7 +277,7 @@ impl App {
         self.filter(ui);
         { static MO2: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); if start::way(&c) == By::Other && *MO2.get_or_init(mo2_running) { ui.add_space(4.0); banner(ui, WARN, "Not started from MO2, so your MO2 mods are not shown."); } }
         if self.dirty { self.refilter(); }
-        if !copying { self.group_line(ui); self.crowd_line(ui); self.reset_line(ui); }
+        if !copying { self.group_line(ui); self.reset_line(ui); }
         if self.list.is_empty() { ui.add_space(24.0); if self.who == Who::Edited && self.search.trim().is_empty() && (self.home.is_none() || self.edited.is_empty()) { ui.label("Nobody is edited."); } else if self.who == Who::Fixed && self.search.trim().is_empty() && self.home.is_none() { ui.label("Nobody's face had to be fixed."); } else { ui.label(if self.search.trim().is_empty() { if matches!(self.home, Some(Home::Hair(Some(_)))) { "Nobody here wears this hair." } else { "There is nobody here." } } else { "Nobody matches that search." }); if self.home.is_some() && !self.search.trim().is_empty() && ui.button("Clear the search").clicked() { self.search.clear(); self.dirty = true; } if self.who != Who::Edited && matches!(self.home, Some(Home::Hair(_))) && self.search.trim().is_empty() && !self.edited.is_empty() && ui.button("Show edited people").clicked() { self.who = Who::Edited; self.unfilter(); } /* new hair is what took them off this list */ if self.home.is_some() && ui.button("Remove the filter").clicked() { self.unfilter(); } if self.who == Who::People && ui.button("Search everyone").clicked() { self.who = Who::Everyone; self.dirty = true; } } return; }
         let (cols, cell) = grid(ui); let rows = self.list.len().div_ceil(cols); let mut pick = None; let mut ask = vec![]; let sel = match &self.copying { Some(c) => c.marked(), None => self.loading.or(self.open.as_ref().map(|o| o.key)) }; let (saved, pend): (HashSet<Key>, HashSet<Key>) = (c.saved.lock().unwrap().keys().copied().collect(), c.pending.lock().unwrap().keys().copied().collect());
         let mut area = ScrollArea::vertical().auto_shrink(false); if let Some(y) = self.follow(ui, cols, cell.y) { area = area.vertical_scroll_offset(y); }
@@ -346,7 +360,7 @@ impl App {
     fn details(&mut self, ui: &mut Ui, gl: &glow::Context, frame: &mut eframe::Frame) {
         let c = self.core.clone().unwrap(); if self.open.is_none() { return; }
         let saving = self.saving.is_some(); let mut pick = None; let mut dress = false; let mut keep = false; let slot = self.picker.as_ref().map(|p| p.slot); let mut fresh = false; let mut said = notices::Pressed::default(); self.header(ui); let loading = self.loading.is_some(); let can_un = self.can_unchoose(); let tab = &mut self.tab; let palette = &mut self.palette; let k = self.open.as_ref().unwrap().key; let old = c.store.outdated(k).filter(|s| s.why == npcstudio::save::Why::Newer && c.store.pick(k).is_none()); let picked = c.store.is_chosen(k); let (mut un, mut plain_again) = (false, false);
-        let o = self.open.as_mut().unwrap(); let start = o.now.clone(); let base = o.orig.npc.clone();
+        let behind = &self.behind; let o = self.open.as_mut().unwrap(); let start = o.now.clone(); let base = o.orig.npc.clone();
         ui.add_enabled_ui(!saving, |ui| {
             let top = ui.cursor().top(); said = notices::about(ui, &c, o, old.as_ref());
             ui.add_space(2.0);
@@ -357,8 +371,9 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| { if ui.add_enabled(picked || !same_look(&o.now, &base), Button::new("Reset to default")).on_hover_text("Back to how your mods made this person. You can undo this.").clicked() { if old.as_ref().is_some_and(|s| !s.on_new) { said.newer = Some(true); return; } if picked { plain_again = true; return; } let b = std::mem::replace(&mut o.now, base.clone()); o.now.sliders.resize(19, 0.0); commit(o, b); dress = true; keep = true; fresh = true; } }); });
             ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 4.0; let w = (ui.available_width() - 4.0) / 2.0; for (t, n) in [(Tab::Look, "Look"), (Tab::Shape, "Shape")] { if ui.add_sized([w, 32.0], Button::new(RichText::new(n).font(bold(14.0)).color(if *tab == t { Color32::WHITE } else { MUTED })).fill(if *tab == t { Color32::from_rgb(52, 84, 102) } else { RAISED })).clicked() { *tab = t; } } });
             let (mut edited, mut released) = (false, false);
-            ScrollArea::vertical().id_salt(("details", *tab == Tab::Look)).auto_shrink(false).scroll_source(scroll_area::ScrollSource { drag: scroll_area::DragScroll::Never, ..Default::default() }).show(ui, |ui| { ui.set_max_width(ui.available_width() - 10.0);
-                if *tab == Tab::Look { look(ui, &c, o, &base, slot, palette, &mut pick, &mut edited, &mut released); } else { shape(ui, o, &base, &mut edited, &mut released); } ui.add_space(16.0); });
+            // the scroll bar has its place in the margin, so that everything ends at the same line
+            let all = ui.available_rect_before_wrap(); let mut room = all; room.max.x += 12.0; let mut inner = ui.new_child(UiBuilder::new().id_salt("details").max_rect(room)); ui.allocate_rect(all, Sense::hover()); ScrollArea::vertical().id_salt(("details", *tab == Tab::Look)).auto_shrink(false).scroll_source(scroll_area::ScrollSource { drag: scroll_area::DragScroll::Never, ..Default::default() }).show(&mut inner, |ui| { ui.set_max_width(ui.available_width() - 12.0);
+                if *tab == Tab::Look { look(ui, &c, o, &base, slot, behind, palette, &mut pick, &mut edited, &mut released); } else { shape(ui, o, &base, &mut edited, &mut released); } ui.add_space(16.0); });
             if edited { dress = true; if o.before.is_none() { o.before = Some(start); } } if released { if let Some(b) = o.before.take() { commit(o, b); keep = true; fresh = true; } } if loading { walk::cover(ui, top); }
         });
         if dress { self.redress(gl); } if keep { self.keep(gl, frame); }
@@ -442,15 +457,15 @@ fn layer_controls(ui: &mut Ui, c: &Core, o: &mut Open, m: &TintMask, label: &str
     (e, d)
 }
 #[allow(clippy::too_many_arguments)]
-fn look(ui: &mut Ui, c: &Core, o: &mut Open, base: &Npc, slot: Option<Slot>, palette: &mut Option<u16>, pick: &mut Option<Slot>, edited: &mut bool, released: &mut bool) {
+fn look(ui: &mut Ui, c: &Core, o: &mut Open, base: &Npc, slot: Option<Slot>, mods: &Behind, palette: &mut Option<u16>, pick: &mut Option<Slot>, edited: &mut bool, released: &mut bool) {
     let db = &c.game.db; let name = |o: &Open, k: u32| shown(db, o, k).or_else(|| worn(db, o, &o.now, k)).and_then(|k| head_part(db, k)).map(|h| part_name(&h)).unwrap_or("None".into()); let sex = if o.now.female { 4 } else { 2 }; let race = o.now.race; let any = |k: u32| c.parts.iter().any(|h| h.kind == k && h.flags & sex != 0 && allowed(db, h, race));
     for (kind, title) in [(3, "Hair"), (4, "Beard"), (6, "Eyebrows"), (2, "Eyes"), (5, "Scars")] { let has = own(db, &o.orig, &o.now, kind).is_some() || any(kind); if !has || (kind == 4 && o.now.female) { continue; }
         let changed = scene::worn_in(db, &o.orig, &o.now, kind) != scene::worn_in(db, &o.orig, base, kind) || (kind == 3 && o.now.hair_color != base.hair_color); let title = if kind == 3 && matches!(o.person.race.as_str(), "Argonian") { "Horns and crests" } else { title };
-        if section(ui, title, changed, true, |ui| { if chooser(ui, &name(o, kind), slot == Some(Slot::Part(kind))) { *pick = Some(Slot::Part(kind)); } if kind == 3 && !o.colors.is_empty() && !slot.is_some_and(|s| s.hair_colored()) { let mut k = None; hair_colors(ui, c, o, &mut k); if let Some(k) = k { o.now.hair_color = k; *edited = true; *released = true; } } }) { let orig = o.orig.clone(); scene::reset(&c.game, &c.cache, &orig, &mut o.now, kind); if kind == 3 { o.now.hair_color = base.hair_color; } *edited = true; *released = true; } }
+        if section(ui, title, changed, true, |ui| { if chooser(ui, &name(o, kind), mods.line(kind).as_deref(), slot == Some(Slot::Part(kind))) { *pick = Some(Slot::Part(kind)); } if kind == 3 && !o.colors.is_empty() && !slot.is_some_and(|s| s.hair_colored()) { let mut k = None; hair_colors(ui, c, o, &mut k); if let Some(k) = k { o.now.hair_color = k; *edited = true; *released = true; } } }) { let orig = o.orig.clone(); scene::reset(&c.game, &c.cache, &orig, &mut o.now, kind); if kind == 3 { o.now.hair_color = base.hair_color; } *edited = true; *released = true; } }
     let diff = |o: &Open, kinds: &[u16]| { let l: Vec<u16> = o.orig.race.sex[o.now.female as usize].tints.iter().filter(|m| kinds.contains(&m.kind)).map(|m| m.index).collect(); let f = |n: &Npc| { let mut v: Vec<(u16, [u8; 3], i32)> = n.tints.iter().filter(|t| t.value > 0.0 && l.contains(&t.index)).map(|t| (t.index, [t.color[0], t.color[1], t.color[2]], (t.value * 100.0) as i32)).collect(); v.sort(); v }; f(&o.now) != f(base) };
     let undo = |o: &mut Open, kinds: &[u16]| { let l: Vec<u16> = o.orig.race.sex[o.now.female as usize].tints.iter().filter(|m| kinds.contains(&m.kind)).map(|m| m.index).collect(); o.now.tints.retain(|t| !l.contains(&t.index)); for (i, t) in base.tints.iter().enumerate() { if l.contains(&t.index) { o.now.tints.insert(i.min(o.now.tints.len()), t.clone()); } } };
-    for (kind, title) in [(7u16, "War paint and tattoos"), (14, "Dirt")] { let l = layers(o, kind); if l.is_empty() { continue; } let cur = l.iter().find(|m| o.now.tints.iter().any(|t| t.index == m.index && t.value > 0.0)); let n = cur.map(|m| pretty(m.file.rsplit('\\').next().unwrap_or("").trim_end_matches(".dds"))).unwrap_or("None".into());
-        if section(ui, title, diff(o, &[kind]), true, |ui| { if chooser(ui, &n, slot == Some(Slot::Paint(kind))) { *pick = Some(Slot::Paint(kind)); } }) { undo(o, &[kind]); *edited = true; *released = true; } }
+    for (kind, title) in [(7u16, "War paint and tattoos"), (14, "Dirt")] { let l = layers(o, kind); if l.is_empty() { continue; } let cur = on_top(&l, &o.now); let n = cur.map(|m| pretty(m.file.rsplit('\\').next().unwrap_or("").trim_end_matches(".dds"))).unwrap_or("None".into());
+        if section(ui, title, diff(o, &[kind]), true, |ui| { if chooser(ui, &n, mods.line(whose::PAINT + kind as u32).as_deref(), slot == Some(Slot::Paint(kind))) { *pick = Some(Slot::Paint(kind)); } }) { undo(o, &[kind]); *edited = true; *released = true; } }
     let ok = o.orig.skin_ok; let own_skin = |ui: &mut Ui| { ui.label(RichText::new("This face has its own hand-painted skin, so these are off to protect it. War paint and dirt still work.").size(13.0).color(MUTED)); };
     if let Some(m) = layers(o, 6).first().cloned() { if section(ui, "Skin tone", diff(o, &[6]), true, |ui| { if !ok { own_skin(ui); return; } let (e, r) = layer_controls(ui, c, o, &m, "Strength", true); *edited |= e; *released |= r; }) { undo(o, &[6]); o.now.qnam = base.qnam; *edited = true; *released = true; } }
     for (title, set, first) in [("Makeup", &MAKEUP[..], true), ("Face shading", &SHADING[..], false)] { let kinds: Vec<u16> = set.iter().map(|k| k.0).collect(); let rows: Vec<(String, TintMask)> = set.iter().flat_map(|(k, n)| { let l = layers(o, *k); let many = l.len() > 1; l.into_iter().enumerate().map(move |(i, m)| (if many { format!("{n} {}", i + 1) } else { n.to_string() }, m)).collect::<Vec<_>>() }).collect(); if rows.is_empty() { continue; }

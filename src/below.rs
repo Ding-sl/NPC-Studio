@@ -79,6 +79,8 @@ fn read(s: &str) -> HashMap<String, String> { s.trim_start_matches('\u{feff}').l
 fn mesh_of(f: &str) -> String { match f.strip_prefix("textures\\").and_then(|r| r.strip_suffix(".dds")) { Some(r) => format!("meshes\\{}.nif", r.replacen("\\facetint\\", "\\facegeom\\", 1)), None => f.into() } }
 
 impl Store {
+    /// Vortex's list of whose file is in the game, when it was read.
+    pub fn deployed(&self) -> Option<Arc<Deployed>> { self.vortex.clone().or_else(|| self.others.as_ref().map(|o| o.list.clone())) }
     /// May files of a mod be somewhere else, with a note in their place?
     pub fn notes(&self) -> bool { self.by == By::Vortex && self.vortex.as_ref().or(self.others.as_ref().map(|o| &o.list)).is_none_or(|l| l.method == Method::Move) }
     /// Saves go to a folder the user picked and nobody knows the mods: the only other face is the one in the game now.

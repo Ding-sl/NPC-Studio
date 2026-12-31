@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1
+- Fixed eyes and eyelashes sticking out of the head after picking new eyes on faces from mods like Bijin.
+- Added the mod name to hair, beards, brows, eyes, scars, war paint and dirt (thanks to Ding).
+- Added support for SkyPatcher files that use editor IDs in the "In game, looks like" notice (thanks to Ding).
+- Cleaned up the right panel.
+
 ## 1.2.0
 - Added copying one person's look onto another.
 - Added high poly heads for one person or up to 300 at once. Needs High Poly Head, otherwise the option is hidden.

@@ -32,6 +32,7 @@ pub mod suggest;
 pub mod tri;
 pub mod vfs;
 pub mod vortex;
+pub mod whose;
 
 /// Little-endian cursor that returns None instead of panicking on short data.
 pub struct Rd<'a> { pub d: &'a [u8], pub p: usize }
