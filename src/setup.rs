@@ -7,8 +7,8 @@ pub struct Game { pub vfs: Vfs, pub db: Db, pub order: Vec<String>, pub parts_by
     pub ours_off: bool, /// plugins that the mod manager loads after ours
     pub after_ours: Vec<String>, /// names from the game's own list of Creation Club content
     creations: HashSet<String>, /// person -> whose look SkyPatcher gives them in game
-    pub looks_from: std::collections::HashMap<crate::esp::Key, crate::esp::Key>, /// person -> the outfit SkyPatcher gives them in game
-    pub outfits_from: std::collections::HashMap<crate::esp::Key, crate::esp::Key> }
+    pub looks_from: std::collections::HashMap<crate::esp::Key, crate::esp::Key>, /// person -> the outfit SkyPatcher gives them in game, and its file that does
+    pub outfits_from: std::collections::HashMap<crate::esp::Key, (crate::esp::Key, String)> }
 impl Game {
     /// Part of the game itself: Skyrim, its add-ons and official Creation Club content.
     pub fn official(&self, p: &str) -> bool { let l = p.to_ascii_lowercase(); BASE.iter().any(|b| b.eq_ignore_ascii_case(p)) || l == "_resourcepack.esl" || creation(&l) || self.creations.contains(&l) }

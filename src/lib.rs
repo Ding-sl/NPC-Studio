@@ -11,6 +11,7 @@ pub mod face;
 pub mod faces;
 pub mod hairs;
 pub mod home;
+pub mod labels;
 pub mod likes;
 pub mod links;
 pub mod moving;

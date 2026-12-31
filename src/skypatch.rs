@@ -20,14 +20,14 @@ fn given(l: &str, what: &str) -> Option<(Vec<Id>, Id)> {
     }
     from.filter(|_| !who.is_empty()).map(|f| (who, f))
 }
-/// Person -> whose look they get in game, and person -> their outfit. Files are taken in name order and the last line wins, which is a guess.
-pub fn load(vfs: &Vfs, db: &Db) -> (HashMap<Key, Key>, HashMap<Key, Key>) {
-    let (looks, outfits): (Vec<_>, Vec<_>) = vfs.list("skse\\plugins\\skypatcher\\npc").iter().filter(|f| f.ends_with(".ini")).filter_map(|f| vfs.read(f)).flat_map(|b| crate::text(&b).lines().map(|l| (line(l), outfit(l))).collect::<Vec<_>>()).unzip(); let (looks, outfits): (Vec<_>, Vec<_>) = (looks.into_iter().flatten().collect(), outfits.into_iter().flatten().collect());
+/// Person -> whose look they get in game, and person -> their outfit and the file that says so. Files are taken in name order and the last line wins, which is a guess.
+pub fn load(vfs: &Vfs, db: &Db) -> (HashMap<Key, Key>, HashMap<Key, (Key, String)>) {
+    let files = vfs.list("skse\\plugins\\skypatcher\\npc"); let (mut looks, mut outfits) = (vec![], vec![]); for f in files.iter().filter(|f| f.ends_with(".ini")) { let Some(b) = vfs.read(f) else { continue }; for l in crate::text(&b).lines() { looks.extend(line(l).map(|x| (x.0, x.1, f))); outfits.extend(outfit(l).map(|x| (x.0, x.1, f))); } }
     // every record has to be read for this, so only when a line needs it. The game keeps every name a record had in any plugin, and the first of two records with the same one, whatever they are. Kinds of records that are not loaded here can't be seen
-    let mut names = HashMap::new(); if looks.iter().chain(&outfits).any(|(who, from)| who.iter().chain([from]).any(|i| matches!(i, Id::Name(_)))) { let mut all: Vec<_> = db.recs.iter().flat_map(|(k, r)| r.1.iter().map(move |l| (*l, *k))).collect(); all.sort(); for (l, k) in all { names.entry(db.edid_at(l).to_ascii_lowercase()).or_insert(k); } }
+    let mut names = HashMap::new(); if looks.iter().chain(&outfits).any(|(who, from, _)| who.iter().chain([from]).any(|i| matches!(i, Id::Name(_)))) { let mut all: Vec<_> = db.recs.iter().flat_map(|(k, r)| r.1.iter().map(move |l| (*l, *k))).collect(); all.sort(); for (l, k) in all { names.entry(db.edid_at(l).to_ascii_lowercase()).or_insert(k); } }
     let key = |i: &Id, t: &[u8; 4]| match i { Id::Name(n) => names.get(n).copied(), Id::Num(p, n) => db.plugin_index(p).map(|i| Key { plugin: i, id: if db.plugins[i as usize].light { n & 0xfff } else { *n } }) }.filter(|k| db.recs.get(k).is_some_and(|r| &r.0 == t)).unwrap_or(NONE);
-    let all = |lines: &[(Vec<Id>, Id)], t: &[u8; 4]| { let mut out = HashMap::new(); for (who, from) in lines { let from = key(from, t); if from == NONE { continue; } for k in who.iter().map(|i| key(i, b"NPC_")).filter(|k| *k != NONE && *k != from) { out.insert(k, from); } } out };
-    (all(&looks, b"NPC_"), all(&outfits, b"OTFT"))
+    let all = |lines: &[(Vec<Id>, Id, &String)], t: &[u8; 4]| { let mut out = HashMap::new(); for (who, from, f) in lines { let from = key(from, t); if from == NONE { continue; } for k in who.iter().map(|i| key(i, b"NPC_")).filter(|k| *k != NONE && *k != from) { out.insert(k, (from, f.to_string())); } } out };
+    (all(&looks, b"NPC_").into_iter().map(|(k, v)| (k, v.0)).collect(), all(&outfits, b"OTFT"))
 }
 #[cfg(test)]
 mod tests {
@@ -46,7 +46,7 @@ mod tests {
         let rec = |t: &[u8; 4], id: u32, e: &str| { let mut b = b"EDID".to_vec(); b.extend((e.len() as u16 + 1).to_le_bytes()); b.extend(e.as_bytes()); b.push(0); let mut v = b"GRUP".to_vec(); v.extend((b.len() as u32 + 48).to_le_bytes()); v.extend(t); v.extend([0; 12]); v.extend(t); v.extend((b.len() as u32).to_le_bytes()); v.extend([0; 4]); v.extend(id.to_le_bytes()); v.extend([0; 8]); v.extend(b); v };
         let mut p = b"TES4".to_vec(); p.extend([0; 20]); p.extend([rec(b"NPC_", 1, "Jervar"), rec(b"NPC_", 2, "Aela"), rec(b"OTFT", 3, "Farm"), rec(b"OTFT", 4, "Mage")].concat()); let mut db = Db::empty(); db.add(&Vfs::default(), "A.esp", Some(p)); let k = |id| Key { plugin: 0, id };
         let d = std::env::temp_dir().join(format!("nps-outfits-{}", std::process::id())); let npc = d.join("skse/plugins/skypatcher/npc"); std::fs::create_dir_all(&npc).unwrap(); std::fs::write(npc.join("a.ini"), "filterByNpcs=Jervar,Aela:outfitDefault=Farm\nfilterByNpcs=Aela:outfitDefault=A.esp|4:copyVisualStyle=Jervar\nfilterByNpcs=Jervar:outfitDefault=Aela\nfilterByNpcs=Farm:outfitDefault=Mage").unwrap();
-        let (looks, outfits) = load(&Vfs::new(vec![d.clone(), d.clone()]), &db); assert_eq!(looks, [(k(2), k(1))].into()); assert_eq!(outfits, [(k(1), k(3)), (k(2), k(4))].into()); let _ = std::fs::remove_dir_all(&d);
+        let (looks, outfits) = load(&Vfs::new(vec![d.clone(), d.clone()]), &db); assert_eq!(looks, [(k(2), k(1))].into()); let f = "skse\\plugins\\skypatcher\\npc\\a.ini".to_string(); assert_eq!(outfits, [(k(1), (k(3), f.clone())), (k(2), (k(4), f))].into()); let _ = std::fs::remove_dir_all(&d);
     }
     #[test] fn not_ours() { for l in ["", "::=", ";filterByNpcs=A.esp|1:copyVisualStyle=B.esp|2", "filterByNpcs=A.esp|1:skin=B.esp|2", "filterByNpcs=A.esp|zz:copyVisualStyle=B.esp|2", "filterByNpcs=|1:copyVisualStyle=B.esp|2", "filterByNpcs=A.esp|1:copyVisualStyle=", "filterByNpcs=A.esp|1:copyVisualStyle=None", "filterByNpcs= , none:copyVisualStyle=Her", "copyVisualStyle=B.esp|2", "filterByRaces=A.esp|1:copyVisualStyle=B.esp|2", "filterByNpcs=A.esp|1:filterByFactions=A.esp|3:copyVisualStyle=B.esp|2"] { assert_eq!(line(l), None, "{l}"); } }
     /// People are found by their editor ID too. When two have the same one, the first is taken, as the game does.
