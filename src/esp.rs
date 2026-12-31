@@ -14,7 +14,7 @@ pub enum Bytes { Map(Mmap), Mem(Vec<u8>) }
 impl std::ops::Deref for Bytes { type Target = [u8]; fn deref(&self) -> &[u8] { match self { Bytes::Map(m) => m, Bytes::Mem(v) => v } } }
 #[derive(Clone)]
 pub struct Plugin { pub name: String, map: Arc<Bytes>, pub masters: Vec<u16>, pub missing: Vec<String>, pub localized: bool, pub esm: bool, pub light: bool }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Loc { pub plugin: u16, off: usize }
 #[derive(Clone)]
 pub struct Db { pub plugins: Vec<Plugin>, pub recs: HashMap<Key, (Tag, Vec<Loc>)>, strings: HashMap<(u16, u32), String>, pub problems: Vec<String> }
@@ -121,7 +121,8 @@ impl Db {
     pub fn plugin_index(&self, name: &str) -> Option<u16> { self.plugins.iter().position(|p| p.name.eq_ignore_ascii_case(name)).map(|i| i as u16) }
     pub fn winner(&self, k: Key) -> Option<(Tag, Loc)> { let (t, v) = self.recs.get(&k)?; Some((*t, *v.last()?)) }
     pub fn all(&self, t: &Tag) -> Vec<Key> { let mut v: Vec<Key> = self.recs.iter().filter(|(_, r)| &r.0 == t).map(|(k, _)| *k).collect(); v.sort(); v }
-    pub fn edid(&self, k: Key) -> String { self.winner(k).map(|(_, l)| { let d = self.data(l); subs(&d).iter().find(|s| &s.0 == b"EDID").map(|s| text(s.1)).unwrap_or_default() }).unwrap_or_default() }
+    pub fn edid(&self, k: Key) -> String { self.winner(k).map(|(_, l)| self.edid_at(l)).unwrap_or_default() }
+    pub fn edid_at(&self, l: Loc) -> String { let d = self.data(l); subs(&d).iter().find(|s| &s.0 == b"EDID").map(|s| text(s.1)).unwrap_or_default() }
     pub fn find(&self, t: &Tag, edid: &str) -> Option<Key> { self.all(t).into_iter().find(|k| self.edid(*k).eq_ignore_ascii_case(edid)) }
     pub fn lstring(&self, plugin: u16, b: &[u8]) -> String { self.said(plugin, b).unwrap_or_default() }
     /// None when the plugin keeps its words in another file, and that file does not have this one.
